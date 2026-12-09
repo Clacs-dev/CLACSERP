@@ -10,6 +10,7 @@ from app.core.config import get_settings
 from app.core.context import correlation_id_var
 from app.core.database import SessionLocal
 from app.core.errors import error_response, register_error_handlers
+from app.core.idempotency import idempotency_middleware
 from app.services.bootstrap import sync_permissions
 
 settings = get_settings()
@@ -52,6 +53,9 @@ async def correlation_id_middleware(request: Request, call_next):
     response.headers["X-Correlation-Id"] = cid[:64]
     return response
 
+
+# Idempotência de operações POST (Idempotency-Key): não duplica movimentos em pedidos repetidos.
+app.middleware("http")(idempotency_middleware)
 
 register_error_handlers(app)
 app.include_router(api_router)

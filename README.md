@@ -69,7 +69,9 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 - **Integração com Vendas** (na mesma transacção da emissão, pelos eventos de §11.4): emitir a **encomenda (ECL)** reserva o stock disponível; emitir a **guia (GR)** dá baixa física e liberta a reserva; **anular a guia** repõe o stock e volta a reservar na encomenda.
 - Transferências entre armazéns passam pelo armazém de **trânsito** (expedir → receber), levando o custo da origem ao destino.
 
-**Ainda não incluído (Fase 2b):** lotes, números de série, validade, inventário físico (contagens) e valorização FIFO.
+**Inventário físico (contagens):** `GET/POST /inventory/counts`, `POST .../record`, `.../approve`, `.../cancel`. Abre-se uma contagem (fotografa o stock do sistema sem o alterar), registam-se as quantidades contadas e, ao **aprovar**, gera-se o movimento de acerto que corrige a quantidade (o custo médio mantém-se) — §8.4/§17.3.
+
+**Ainda não incluído (Fase 2b):** lotes, números de série, validade e valorização FIFO.
 
 ### Fase 3 — Compras
 
@@ -192,8 +194,9 @@ Os ciclos de compra e de venda estão ligados de ponta a ponta pelos eventos do 
 - **Efeitos automáticos:** a guia dá baixa de stock e a encomenda reserva (Inventários); a recepção confirmada dá entrada de stock ao custo (Inventários); as facturas criam documentos em aberto (Contas Correntes); os recebimentos/pagamentos movem dinheiro (Tesouraria) e liquidam os documentos.
 - **Contabilização (`POST /accounting/sync`):** facturas de venda/compra e **recebimentos/pagamentos** geram lançamentos automáticos, pelo mapeamento de contas (inclui caixa/banco e diário de tesouraria). Consumidor idempotente, por `accounting_event_log`.
 - **Limite de crédito:** a emissão de encomenda/factura é bloqueada se levar o saldo a receber do cliente acima do seu `credit_limit`.
+- **Idempotência:** qualquer POST pode trazer o cabeçalho `Idempotency-Key`; repetir o pedido com a mesma chave devolve a resposta guardada (`X-Idempotent-Replay: true`) sem reexecutar — não duplica movimentos financeiros nem de stock. A chave é isolada por empresa.
 
-**Fica para depois (endurecimento, não funcional):** cabeçalho `Idempotency-Key`, fila de erros com repetição automática, workflow de aprovação de pagamentos, MFA/cifragem/backups/CI-CD e os conectores externos (AGT, bancos, Primavera, mensagens).
+**Fica para depois (endurecimento, não funcional):** fila de erros de integração com repetição automática, workflow de aprovação de pagamentos, MFA/cifragem/backups/CI-CD e os conectores externos (AGT, bancos, Primavera, mensagens).
 
 Documentação interactiva: `http://localhost:8000/docs`.
 

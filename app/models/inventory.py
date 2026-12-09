@@ -125,3 +125,36 @@ class StockTransferLine(IdMixin, Base):
     unit_cost: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
 
     transfer: Mapped[StockTransfer] = relationship(back_populates="lines")
+
+
+class PhysicalCount(IdMixin, TimestampMixin, CompanyMixin, Base):
+    """Sessão de inventário físico. draft → approved (gera o acerto) / cancelled.
+    A contagem não altera o saldo; só a aprovação gera o movimento de ajuste (§8.4/§8.7)."""
+
+    __tablename__ = "inventory_physical_counts"
+
+    number: Mapped[int | None] = mapped_column(Integer)
+    doc_number: Mapped[str | None] = mapped_column(String(40))
+    warehouse_id: Mapped[str] = mapped_column(String(36), ForeignKey("inventory_warehouses.id"), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False)
+    count_date: Mapped[date] = mapped_column(Date, nullable=False)
+    notes: Mapped[str | None] = mapped_column(String(300))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    approved_by: Mapped[str | None] = mapped_column(String(36))
+    adjustment_movement_id: Mapped[str | None] = mapped_column(String(36))
+
+    lines: Mapped[list["PhysicalCountLine"]] = relationship(
+        back_populates="count", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class PhysicalCountLine(IdMixin, Base):
+    __tablename__ = "inventory_count_lines"
+
+    count_id: Mapped[str] = mapped_column(String(36), ForeignKey("inventory_physical_counts.id", ondelete="CASCADE"), index=True)
+    item_id: Mapped[str] = mapped_column(String(36), ForeignKey("items.id"), nullable=False, index=True)
+    system_qty: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
+    counted_qty: Mapped[Decimal | None] = mapped_column(DecimalType(18, 4))
+    difference: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
+
+    count: Mapped[PhysicalCount] = relationship(back_populates="lines")

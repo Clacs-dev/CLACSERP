@@ -20,7 +20,10 @@ from app.models.hr import (
     SalaryComponent,
 )
 from app.models.identity import Permission, Role, User, UserCompanyRole, role_permissions
+from app.models.idempotency import IdempotencyKey
 from app.models.inventory import (
+    PhysicalCount,
+    PhysicalCountLine,
     StockBalance,
     StockMovement,
     StockMovementLine,
@@ -73,11 +76,14 @@ __all__ = [
     "PayrollRun",
     "Payslip",
     "PayslipLine",
+    "PhysicalCount",
+    "PhysicalCountLine",
     "SalaryComponent",
     "AccountingEventLog",
     "AccountingPeriod",
     "GoodsReceipt",
     "GoodsReceiptLine",
+    "IdempotencyKey",
     "Journal",
     "JournalEntry",
     "JournalEntryLine",

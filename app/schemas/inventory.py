@@ -126,3 +126,40 @@ class ReservationOut(ORMModel):
 
 class ReasonIn(BaseModel):
     reason: str | None = Field(default=None, max_length=300)
+
+
+# ---------- Inventário físico (contagens) ----------
+class CountIn(BaseModel):
+    warehouse_id: str
+    count_date: date | None = None
+    notes: str | None = Field(default=None, max_length=300)
+    item_ids: list[str] = []  # vazio = todos os artigos com saldo no armazém
+
+
+class CountEntryIn(BaseModel):
+    item_id: str
+    counted_qty: Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=4)]
+
+
+class CountRecordIn(BaseModel):
+    counts: list[CountEntryIn] = Field(min_length=1)
+
+
+class CountLineOut(ORMModel):
+    id: str
+    item_id: str
+    system_qty: Decimal
+    counted_qty: Decimal | None
+    difference: Decimal
+
+
+class CountOut(ORMModel):
+    id: str
+    number: int | None
+    doc_number: str | None
+    warehouse_id: str
+    status: str
+    count_date: date
+    notes: str | None
+    adjustment_movement_id: str | None
+    lines: list[CountLineOut]

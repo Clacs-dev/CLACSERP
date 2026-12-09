@@ -16,6 +16,8 @@ from app.core.deps import CompanyContext
 from app.core.errors import AppError
 from app.models import (
     Item,
+    PhysicalCount,
+    PhysicalCountLine,
     StockBalance,
     StockMovement,
     StockMovementLine,
@@ -459,3 +461,88 @@ def stock_in(db: Session, ctx: CompanyContext, warehouse_id: str, lines: list[tu
     mov.number, mov.doc_number = allocated.number, allocated.formatted
     db.add(mov)
     return mov
+
+
+# ---------------------------------------------------------------------------
+# Inventário físico (contagens)
+# ---------------------------------------------------------------------------
+def create_count(db: Session, ctx: CompanyContext, data) -> PhysicalCount:
+    wh = _active_warehouse(db, ctx, data.warehouse_id)
+    count = PhysicalCount(
+        tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, warehouse_id=wh.id, status="draft",
+        count_date=data.count_date or today(), notes=data.notes, created_by=ctx.user.id,
+    )
+    if data.item_ids:
+        item_ids = list(dict.fromkeys(data.item_ids))
+    else:  # todos os artigos com saldo neste armazém
+        item_ids = list(db.scalars(select(StockBalance.item_id).where(
+            StockBalance.company_id == ctx.company.id, StockBalance.warehouse_id == wh.id)))
+    if not item_ids:
+        raise AppError("inventory.no_items", "Não há artigos para contar neste armazém.", 422, "item_ids")
+    for item_id in item_ids:
+        item = _stockable_item(db, ctx, item_id, "item_ids")
+        bal = db.scalar(select(StockBalance).where(
+            StockBalance.company_id == ctx.company.id, StockBalance.warehouse_id == wh.id,
+            StockBalance.item_id == item.id))
+        count.lines.append(PhysicalCountLine(item_id=item.id, system_qty=bal.quantity if bal else ZERO))
+    db.add(count)
+    db.flush()
+    _log(db, ctx, "create", "physical_count", count.id, {"warehouse_id": wh.id, "lines": len(count.lines)})
+    return count
+
+
+def record_counts(db: Session, ctx: CompanyContext, count: PhysicalCount, entries) -> PhysicalCount:
+    if count.status != "draft":
+        raise AppError("inventory.count_state", "Só se registam contagens enquanto a sessão está aberta.", 409)
+    by_item = {l.item_id: l for l in count.lines}
+    for e in entries:
+        line = by_item.get(e.item_id)
+        if line is None:
+            raise AppError("inventory.count_item", "Artigo que não faz parte desta contagem.", 422, "item_id")
+        if e.counted_qty < 0:
+            raise AppError("inventory.bad_quantity", "A quantidade contada não pode ser negativa.", 422, "counted_qty")
+        line.counted_qty = e.counted_qty
+        line.difference = e.counted_qty - line.system_qty
+    _log(db, ctx, "update", "physical_count", count.id, {"recorded": len(entries)})
+    return count
+
+
+def approve_count(db: Session, ctx: CompanyContext, count: PhysicalCount) -> PhysicalCount:
+    if count.status == "approved":
+        return count
+    if count.status != "draft":
+        raise AppError("inventory.count_state", "Só se aprova uma contagem aberta.", 409)
+    diffs = [l for l in count.lines if l.counted_qty is not None and l.difference != 0]
+    if diffs:
+        mov = StockMovement(
+            tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, movement_type="adjustment", status="confirmed",
+            warehouse_id=count.warehouse_id, movement_date=count.count_date, source_type="count",
+            source_document_id=count.id, source_ref="Inventário físico", confirmed_at=utcnow(),
+            confirmed_by=ctx.user.id, created_by=ctx.user.id,
+        )
+        for line in diffs:
+            item = db.get(Item, line.item_id)
+            bal = _balance(db, ctx, count.warehouse_id, line.item_id)
+            direction = 1 if line.difference > 0 else -1
+            qty = abs(line.difference)
+            used = _apply(bal, direction, qty, bal.avg_cost, item.code if item else line.item_id)
+            mov.lines.append(StockMovementLine(item_id=line.item_id, direction=direction, quantity=qty, unit_cost=used))
+        allocated = allocate_number(
+            db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "MOV", count.count_date.year), ctx.company.id)
+        mov.number, mov.doc_number = allocated.number, allocated.formatted
+        db.add(mov)
+        db.flush()
+        count.adjustment_movement_id = mov.id
+    count.status, count.approved_at, count.approved_by = "approved", utcnow(), ctx.user.id
+    _log(db, ctx, "approve", "physical_count", count.id, {"adjusted_lines": len(diffs)})
+    return count
+
+
+def cancel_count(db: Session, ctx: CompanyContext, count: PhysicalCount, reason: str | None) -> PhysicalCount:
+    if count.status == "cancelled":
+        return count
+    if count.status != "draft":
+        raise AppError("inventory.count_state", "Só se anula uma contagem aberta.", 409)
+    count.status = "cancelled"
+    _log(db, ctx, "cancel", "physical_count", count.id, None, reason)
+    return count

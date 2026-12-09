@@ -9,6 +9,7 @@ from app.core.deps import CompanyContext, require_permission
 from app.core.errors import AppError
 from app.models import (
     Item,
+    PhysicalCount,
     StockBalance,
     StockMovement,
     StockMovementLine,
@@ -18,6 +19,9 @@ from app.models import (
 )
 from app.schemas.common import Page
 from app.schemas.inventory import (
+    CountIn,
+    CountOut,
+    CountRecordIn,
     MovementIn,
     MovementOut,
     ReasonIn,
@@ -38,6 +42,7 @@ WH_WRITE = require_permission("inventory.warehouses.write")
 MOV_WRITE = require_permission("inventory.movements.write")
 MOV_CONFIRM = require_permission("inventory.movements.confirm")
 TRF_WRITE = require_permission("inventory.transfers.write")
+COUNT_WRITE = require_permission("inventory.counts.write")
 
 
 # ---------------------------------------------------------------------------
@@ -287,3 +292,63 @@ def list_reservations(
     if item_id:
         query = query.where(StockReservation.item_id == item_id)
     return db.scalars(query.order_by(StockReservation.created_at.desc())).all()
+
+
+# ---------------------------------------------------------------------------
+# Inventário físico (contagens)
+# ---------------------------------------------------------------------------
+def _count(db: Session, ctx: CompanyContext, cid: str) -> PhysicalCount:
+    return get_in_company(db, PhysicalCount, cid, ctx.company.id, "Contagem")
+
+
+@router.get("/counts", response_model=Page[CountOut])
+def list_counts(
+    status_: str | None = Query(None, alias="status"),
+    page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
+    ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
+):
+    query = select(PhysicalCount).where(PhysicalCount.company_id == ctx.company.id)
+    if status_:
+        query = query.where(PhysicalCount.status == status_)
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = db.scalars(query.order_by(PhysicalCount.created_at.desc()).offset((page - 1) * size).limit(size)).all()
+    return Page(items=rows, total=total, page=page, size=size)
+
+
+@router.get("/counts/{cid}", response_model=CountOut)
+def get_count(cid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return _count(db, ctx, cid)
+
+
+@router.post("/counts", response_model=CountOut, status_code=status.HTTP_201_CREATED,
+             summary="Abrir contagem (fotografa o stock do sistema, sem o alterar)")
+def create_count(data: CountIn, ctx: CompanyContext = Depends(COUNT_WRITE), db: Session = Depends(get_db)):
+    count = svc.create_count(db, ctx, data)
+    db.commit()
+    db.refresh(count)
+    return count
+
+
+@router.post("/counts/{cid}/record", response_model=CountOut, summary="Registar quantidades contadas")
+def record_counts(cid: str, data: CountRecordIn, ctx: CompanyContext = Depends(COUNT_WRITE), db: Session = Depends(get_db)):
+    count = svc.record_counts(db, ctx, _count(db, ctx, cid), data.counts)
+    db.commit()
+    db.refresh(count)
+    return count
+
+
+@router.post("/counts/{cid}/approve", response_model=CountOut,
+             summary="Aprovar: gera o movimento de acerto e actualiza o stock")
+def approve_count(cid: str, ctx: CompanyContext = Depends(COUNT_WRITE), db: Session = Depends(get_db)):
+    count = svc.approve_count(db, ctx, _count(db, ctx, cid))
+    db.commit()
+    db.refresh(count)
+    return count
+
+
+@router.post("/counts/{cid}/cancel", response_model=CountOut)
+def cancel_count(cid: str, data: ReasonIn, ctx: CompanyContext = Depends(COUNT_WRITE), db: Session = Depends(get_db)):
+    count = svc.cancel_count(db, ctx, _count(db, ctx, cid), data.reason)
+    db.commit()
+    db.refresh(count)
+    return count
