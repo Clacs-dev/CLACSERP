@@ -1,0 +1,461 @@
+"""Regras de negócio de Inventários (doc. mestre §8, Fase 2).
+
+- Valorização por **custo médio ponderado** (CMP): o `avg_cost` do saldo é recalculado nas entradas.
+- Disponível = físico − reservado. Por defeito não se permite stock negativo (§8.7).
+- Integração com Vendas pelos eventos de emissão: a encomenda (ECL) **reserva**; a guia (GR) **dá baixa**
+  e liberta a reserva. É chamada dentro da transacção da emissão, por isso a falta de stock bloqueia a guia.
+"""
+
+from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.clock import today
+from app.core.deps import CompanyContext
+from app.core.errors import AppError
+from app.models import (
+    Item,
+    StockBalance,
+    StockMovement,
+    StockMovementLine,
+    StockReservation,
+    StockTransfer,
+    StockTransferLine,
+    Warehouse,
+)
+from app.models.base import utcnow
+from app.services import audit
+from app.services.lookup import ensure_unique_code, get_in_company
+from app.services.series import allocate_number, ensure_series
+
+ZERO = Decimal(0)
+MANUAL_TYPES = {"in": 1, "out": -1, "adjustment_in": 1, "adjustment_out": -1}
+
+
+# ---------------------------------------------------------------------------
+# Auditoria
+# ---------------------------------------------------------------------------
+def _log(db: Session, ctx: CompanyContext, action: str, entity: str, entity_id: str, changes: dict | None, reason: str | None = None):
+    audit.record(
+        db, action=action, entity=entity, entity_id=entity_id, tenant_id=ctx.company.tenant_id,
+        company_id=ctx.company.id, user_id=ctx.user.id, changes=changes, reason=reason,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Armazéns
+# ---------------------------------------------------------------------------
+def default_warehouse(db: Session, company_id: str) -> Warehouse:
+    wh = db.scalar(
+        select(Warehouse).where(
+            Warehouse.company_id == company_id, Warehouse.status == "active",
+            Warehouse.is_default.is_(True), Warehouse.is_transit.is_(False),
+        )
+    ) or db.scalar(
+        select(Warehouse).where(
+            Warehouse.company_id == company_id, Warehouse.status == "active", Warehouse.is_transit.is_(False)
+        ).order_by(Warehouse.created_at)
+    )
+    if wh is None:
+        raise AppError("inventory.no_warehouse", "A empresa não tem nenhum armazém activo.", 409)
+    return wh
+
+
+def transit_warehouse(db: Session, ctx: CompanyContext) -> Warehouse:
+    wh = db.scalar(
+        select(Warehouse).where(
+            Warehouse.company_id == ctx.company.id, Warehouse.is_transit.is_(True), Warehouse.status == "active"
+        ).order_by(Warehouse.created_at)
+    )
+    if wh is None:  # cria o armazém de trânsito na primeira transferência
+        wh = Warehouse(
+            tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, code="TRANSITO",
+            name="Trânsito", is_transit=True, created_by=ctx.user.id,
+        )
+        db.add(wh)
+        db.flush()
+    return wh
+
+
+# ---------------------------------------------------------------------------
+# Saldos e valorização (CMP)
+# ---------------------------------------------------------------------------
+def _balance(db: Session, ctx: CompanyContext, warehouse_id: str, item_id: str) -> StockBalance:
+    bal = db.scalar(
+        select(StockBalance).where(
+            StockBalance.company_id == ctx.company.id,
+            StockBalance.warehouse_id == warehouse_id,
+            StockBalance.item_id == item_id,
+        )
+    )
+    if bal is None:
+        bal = StockBalance(
+            tenant_id=ctx.company.tenant_id, company_id=ctx.company.id,
+            warehouse_id=warehouse_id, item_id=item_id, created_by=ctx.user.id,
+        )
+        db.add(bal)
+        db.flush()
+    return bal
+
+
+def available(bal: StockBalance) -> Decimal:
+    return bal.quantity - bal.reserved
+
+
+def _apply(bal: StockBalance, direction: int, qty: Decimal, unit_cost: Decimal, item_code: str) -> Decimal:
+    """Aplica a entrada/saída ao saldo e devolve o custo unitário usado. Bloqueia stock negativo."""
+    if direction > 0:
+        novo = bal.quantity + qty
+        if novo > 0:
+            bal.avg_cost = (bal.quantity * bal.avg_cost + qty * unit_cost) / novo
+        bal.quantity = novo
+        return unit_cost
+    # saída: usa o custo médio actual; não deixa o físico ficar negativo
+    if bal.quantity - qty < 0:
+        raise AppError(
+            "inventory.insufficient_stock",
+            f"Stock insuficiente de {item_code}: existem {bal.quantity}, pedido {qty}.",
+            409,
+        )
+    bal.quantity = bal.quantity - qty
+    return bal.avg_cost
+
+
+# ---------------------------------------------------------------------------
+# Validações de linhas
+# ---------------------------------------------------------------------------
+def _stockable_item(db: Session, ctx: CompanyContext, item_id: str, field: str) -> Item:
+    item = get_in_company(db, Item, item_id, ctx.company.id, "Artigo", field)
+    if item.status != "active":
+        raise AppError("inventory.item_inactive", f"O artigo {item.code} não está activo.", 422, field)
+    if item.item_type == "service":
+        raise AppError("inventory.item_not_stockable", f"O artigo {item.code} é um serviço e não tem stock.", 422, field)
+    return item
+
+
+def _active_warehouse(db: Session, ctx: CompanyContext, warehouse_id: str, field: str = "warehouse_id") -> Warehouse:
+    wh = get_in_company(db, Warehouse, warehouse_id, ctx.company.id, "Armazém", field)
+    if wh.status != "active":
+        raise AppError("inventory.warehouse_inactive", f"O armazém {wh.code} não está activo.", 422, field)
+    return wh
+
+
+# ---------------------------------------------------------------------------
+# Movimentos manuais
+# ---------------------------------------------------------------------------
+def create_movement(db: Session, ctx: CompanyContext, data) -> StockMovement:
+    mtype = data.movement_type
+    if mtype not in MANUAL_TYPES:
+        raise AppError("inventory.bad_movement_type", "Tipo de movimento inválido.", 422, "movement_type")
+    wh = _active_warehouse(db, ctx, data.warehouse_id)
+    if not data.lines:
+        raise AppError("inventory.no_lines", "O movimento tem de ter pelo menos uma linha.", 422, "lines")
+    direction = MANUAL_TYPES[mtype]
+    mov = StockMovement(
+        tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, movement_type=mtype, status="draft",
+        warehouse_id=wh.id, movement_date=data.movement_date or today(), reason=data.reason,
+        source_type="manual", created_by=ctx.user.id,
+    )
+    for i, ln in enumerate(data.lines):
+        item = _stockable_item(db, ctx, ln.item_id, f"lines.{i}.item_id")
+        if ln.quantity <= 0:
+            raise AppError("inventory.bad_quantity", f"{item.code}: a quantidade tem de ser positiva.", 422, f"lines.{i}.quantity")
+        if direction > 0 and (ln.unit_cost is None or ln.unit_cost < 0):
+            raise AppError("inventory.cost_required", f"{item.code}: a entrada exige custo unitário.", 422, f"lines.{i}.unit_cost")
+        mov.lines.append(StockMovementLine(
+            item_id=item.id, direction=direction, quantity=ln.quantity, unit_cost=ln.unit_cost or ZERO,
+        ))
+    db.add(mov)
+    db.flush()
+    _log(db, ctx, "create", "stock_movement", mov.id, {"movement_type": mtype, "warehouse_id": wh.id, "lines": len(mov.lines)})
+    return mov
+
+
+def confirm_movement(db: Session, ctx: CompanyContext, mov: StockMovement) -> StockMovement:
+    if mov.status == "confirmed":
+        return mov  # idempotente
+    if mov.status != "draft":
+        raise AppError("inventory.not_draft", "Só se confirmam movimentos em rascunho.", 409)
+    items = {ln.item_id: _stockable_item(db, ctx, ln.item_id, "lines.item_id") for ln in mov.lines}
+    for ln in mov.lines:
+        bal = _balance(db, ctx, mov.warehouse_id, ln.item_id)
+        ln.unit_cost = _apply(bal, ln.direction, ln.quantity, ln.unit_cost, items[ln.item_id].code)
+    allocated = allocate_number(
+        db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "MOV", mov.movement_date.year), ctx.company.id
+    )
+    mov.number, mov.doc_number = allocated.number, allocated.formatted
+    mov.status, mov.confirmed_at, mov.confirmed_by = "confirmed", utcnow(), ctx.user.id
+    _log(db, ctx, "confirm", "stock_movement", mov.id, {"doc_number": mov.doc_number})
+    return mov
+
+
+def cancel_movement(db: Session, ctx: CompanyContext, mov: StockMovement, reason: str | None) -> StockMovement:
+    if mov.status == "cancelled":
+        return mov
+    if mov.status != "draft":
+        raise AppError(
+            "inventory.cannot_cancel",
+            "Um movimento confirmado não se anula: corrija com um movimento de sentido contrário.",
+            409,
+        )
+    mov.status = "cancelled"
+    _log(db, ctx, "cancel", "stock_movement", mov.id, None, reason)
+    return mov
+
+
+# ---------------------------------------------------------------------------
+# Reservas
+# ---------------------------------------------------------------------------
+def _auto_reserve(db: Session, ctx: CompanyContext, warehouse_id: str, item_id: str, qty: Decimal,
+                  source_document_id: str, source_line_id: str | None, source_ref: str | None) -> None:
+    """Reserva até ao disponível (best-effort): nunca impede a encomenda — reserva o que houver."""
+    bal = _balance(db, ctx, warehouse_id, item_id)
+    take = min(qty, available(bal))
+    if take <= 0:
+        return
+    bal.reserved = bal.reserved + take
+    db.add(StockReservation(
+        tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, warehouse_id=warehouse_id, item_id=item_id,
+        quantity=take, status="active", source_document_id=source_document_id, source_line_id=source_line_id,
+        source_ref=source_ref, created_by=ctx.user.id,
+    ))
+
+
+def _release_for_delivery(db: Session, ctx: CompanyContext, warehouse_id: str, source_ecl_id: str | None,
+                          item_id: str, qty: Decimal) -> None:
+    """Liberta reservas da encomenda de origem à medida que se expede."""
+    if not source_ecl_id:
+        return
+    remaining = qty
+    reservations = db.scalars(
+        select(StockReservation).where(
+            StockReservation.company_id == ctx.company.id,
+            StockReservation.source_document_id == source_ecl_id,
+            StockReservation.item_id == item_id,
+            StockReservation.status == "active",
+        ).order_by(StockReservation.created_at)
+    ).all()
+    bal = _balance(db, ctx, warehouse_id, item_id)
+    for r in reservations:
+        if remaining <= 0:
+            break
+        take = min(r.quantity, remaining)
+        r.quantity = r.quantity - take
+        bal.reserved = max(ZERO, bal.reserved - take)
+        remaining -= take
+        if r.quantity <= 0:
+            r.status = "satisfied"
+
+
+# ---------------------------------------------------------------------------
+# Transferências entre armazéns (com trânsito)
+# ---------------------------------------------------------------------------
+def _move(db: Session, ctx: CompanyContext, warehouse_id: str, item_id: str, direction: int, qty: Decimal,
+          unit_cost: Decimal, item_code: str, source_ref: str) -> Decimal:
+    """Movimento de stock gerado por transferência (sem numeração própria; referencia a transferência)."""
+    bal = _balance(db, ctx, warehouse_id, item_id)
+    used = _apply(bal, direction, qty, unit_cost, item_code)
+    mov = StockMovement(
+        tenant_id=ctx.company.tenant_id, company_id=ctx.company.id,
+        movement_type="transfer_in" if direction > 0 else "transfer_out", status="confirmed",
+        warehouse_id=warehouse_id, movement_date=today(), source_type="transfer", source_ref=source_ref,
+        confirmed_at=utcnow(), confirmed_by=ctx.user.id, created_by=ctx.user.id,
+    )
+    mov.lines.append(StockMovementLine(item_id=item_id, direction=direction, quantity=qty, unit_cost=used))
+    db.add(mov)
+    return used
+
+
+def create_transfer(db: Session, ctx: CompanyContext, data) -> StockTransfer:
+    src = _active_warehouse(db, ctx, data.source_warehouse_id, "source_warehouse_id")
+    dst = _active_warehouse(db, ctx, data.dest_warehouse_id, "dest_warehouse_id")
+    if src.id == dst.id:
+        raise AppError("inventory.same_warehouse", "A origem e o destino têm de ser diferentes.", 422, "dest_warehouse_id")
+    if not data.lines:
+        raise AppError("inventory.no_lines", "A transferência tem de ter pelo menos uma linha.", 422, "lines")
+    transfer = StockTransfer(
+        tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, source_warehouse_id=src.id, dest_warehouse_id=dst.id,
+        status="draft", transfer_date=data.transfer_date or today(), reason=data.reason, created_by=ctx.user.id,
+    )
+    for i, ln in enumerate(data.lines):
+        item = _stockable_item(db, ctx, ln.item_id, f"lines.{i}.item_id")
+        if ln.quantity <= 0:
+            raise AppError("inventory.bad_quantity", f"{item.code}: a quantidade tem de ser positiva.", 422, f"lines.{i}.quantity")
+        transfer.lines.append(StockTransferLine(item_id=item.id, quantity=ln.quantity))
+    db.add(transfer)
+    db.flush()
+    _log(db, ctx, "create", "stock_transfer", transfer.id, {"source": src.id, "dest": dst.id, "lines": len(transfer.lines)})
+    return transfer
+
+
+def dispatch_transfer(db: Session, ctx: CompanyContext, transfer: StockTransfer) -> StockTransfer:
+    if transfer.status == "in_transit":
+        return transfer
+    if transfer.status != "draft":
+        raise AppError("inventory.transfer_state", "Só se expede uma transferência em rascunho.", 409)
+    transit = transit_warehouse(db, ctx)
+    ref = f"TRF {transfer.id[:8]}"
+    items = {ln.item_id: _stockable_item(db, ctx, ln.item_id, "lines.item_id") for ln in transfer.lines}
+    for ln in transfer.lines:
+        code = items[ln.item_id].code
+        cost = _move(db, ctx, transfer.source_warehouse_id, ln.item_id, -1, ln.quantity, ZERO, code, ref)
+        ln.unit_cost = cost  # guarda o custo que sai da origem para o levar ao destino
+        _move(db, ctx, transit.id, ln.item_id, 1, ln.quantity, cost, code, ref)
+    allocated = allocate_number(
+        db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "TRF", transfer.transfer_date.year), ctx.company.id
+    )
+    transfer.number, transfer.doc_number = allocated.number, allocated.formatted
+    transfer.status, transfer.dispatched_at = "in_transit", utcnow()
+    _log(db, ctx, "dispatch", "stock_transfer", transfer.id, {"doc_number": transfer.doc_number})
+    return transfer
+
+
+def receive_transfer(db: Session, ctx: CompanyContext, transfer: StockTransfer) -> StockTransfer:
+    if transfer.status == "received":
+        return transfer
+    if transfer.status != "in_transit":
+        raise AppError("inventory.transfer_state", "Só se recebe uma transferência em trânsito.", 409)
+    transit = transit_warehouse(db, ctx)
+    ref = transfer.doc_number or f"TRF {transfer.id[:8]}"
+    items = {ln.item_id: _stockable_item(db, ctx, ln.item_id, "lines.item_id") for ln in transfer.lines}
+    for ln in transfer.lines:
+        code = items[ln.item_id].code
+        _move(db, ctx, transit.id, ln.item_id, -1, ln.quantity, ln.unit_cost, code, ref)
+        _move(db, ctx, transfer.dest_warehouse_id, ln.item_id, 1, ln.quantity, ln.unit_cost, code, ref)
+    transfer.status, transfer.received_at = "received", utcnow()
+    _log(db, ctx, "receive", "stock_transfer", transfer.id, {"doc_number": transfer.doc_number})
+    return transfer
+
+
+def cancel_transfer(db: Session, ctx: CompanyContext, transfer: StockTransfer, reason: str | None) -> StockTransfer:
+    if transfer.status == "cancelled":
+        return transfer
+    if transfer.status != "draft":
+        raise AppError("inventory.transfer_state", "Só se anula uma transferência em rascunho.", 409)
+    transfer.status = "cancelled"
+    _log(db, ctx, "cancel", "stock_transfer", transfer.id, None, reason)
+    return transfer
+
+
+# ---------------------------------------------------------------------------
+# Integração com Vendas (eventos de emissão)
+# ---------------------------------------------------------------------------
+def on_sales_document_issued(db: Session, ctx: CompanyContext, doc) -> None:
+    """Corre dentro da transacção da emissão. ECL reserva; GR dá baixa e liberta a reserva.
+    A falta de stock na guia levanta AppError e faz a emissão reverter (sem consumir número)."""
+    if doc.doc_type not in ("ECL", "GR"):
+        return
+    wh = default_warehouse(db, ctx.company.id)
+    stock_lines = [l for l in doc.lines if not l.is_service and l.quantity and l.quantity > 0]
+    if not stock_lines:
+        return
+
+    if doc.doc_type == "ECL":
+        exists = db.scalar(
+            select(StockReservation.id).where(StockReservation.source_document_id == doc.id).limit(1)
+        )
+        if exists:
+            return
+        for line in stock_lines:
+            item = db.get(Item, line.item_id)
+            if item is None or item.item_type == "service":
+                continue
+            _auto_reserve(db, ctx, wh.id, line.item_id, line.quantity, doc.id, line.id, doc.doc_number)
+        return
+
+    # GR: baixa de stock
+    already = db.scalar(
+        select(StockMovement.id).where(
+            StockMovement.source_document_id == doc.id, StockMovement.source_type == "sales"
+        ).limit(1)
+    )
+    if already:
+        return
+    mov = StockMovement(
+        tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, movement_type="out", status="confirmed",
+        warehouse_id=wh.id, movement_date=doc.issue_date or today(), source_type="sales",
+        source_document_id=doc.id, source_ref=doc.doc_number, confirmed_at=utcnow(), confirmed_by=ctx.user.id,
+        created_by=ctx.user.id,
+    )
+    for line in stock_lines:
+        item = db.get(Item, line.item_id)
+        if item is None or item.item_type == "service":
+            continue
+        bal = _balance(db, ctx, wh.id, line.item_id)
+        used = _apply(bal, -1, line.quantity, ZERO, item.code)
+        mov.lines.append(StockMovementLine(item_id=line.item_id, direction=-1, quantity=line.quantity, unit_cost=used))
+        _release_for_delivery(db, ctx, wh.id, doc.source_document_id, line.item_id, line.quantity)
+    allocated = allocate_number(
+        db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "MOV", mov.movement_date.year), ctx.company.id
+    )
+    mov.number, mov.doc_number = allocated.number, allocated.formatted
+    db.add(mov)
+
+
+def on_sales_document_cancelled(db: Session, ctx: CompanyContext, doc) -> None:
+    """Anular a encomenda liberta as suas reservas; anular a guia repõe o stock que tinha saído."""
+    if doc.doc_type == "ECL":
+        for r in db.scalars(select(StockReservation).where(
+            StockReservation.source_document_id == doc.id, StockReservation.status == "active"
+        )):
+            bal = _balance(db, ctx, r.warehouse_id, r.item_id)
+            bal.reserved = max(ZERO, bal.reserved - r.quantity)
+            r.status = "released"
+        return
+
+    if doc.doc_type != "GR":
+        return
+    if db.scalar(select(StockMovement.id).where(
+        StockMovement.source_document_id == doc.id, StockMovement.source_type == "sales_cancel"
+    ).limit(1)):
+        return  # já revertido
+    original = db.scalar(select(StockMovement).where(
+        StockMovement.source_document_id == doc.id, StockMovement.source_type == "sales", StockMovement.movement_type == "out"
+    ))
+    if original is None:
+        return
+    rev = StockMovement(
+        tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, movement_type="in", status="confirmed",
+        warehouse_id=original.warehouse_id, movement_date=today(), source_type="sales_cancel",
+        source_document_id=doc.id, source_ref=f"Anulação {doc.doc_number}", confirmed_at=utcnow(),
+        confirmed_by=ctx.user.id, created_by=ctx.user.id,
+    )
+    for ln in original.lines:
+        item = db.get(Item, ln.item_id)
+        bal = _balance(db, ctx, original.warehouse_id, ln.item_id)
+        _apply(bal, 1, ln.quantity, ln.unit_cost, item.code if item else ln.item_id)
+        rev.lines.append(StockMovementLine(item_id=ln.item_id, direction=1, quantity=ln.quantity, unit_cost=ln.unit_cost))
+        # a quantidade volta à encomenda de origem: reservar de novo, best-effort
+        _auto_reserve(db, ctx, original.warehouse_id, ln.item_id, ln.quantity, doc.source_document_id, None,
+                      f"Anulação {doc.doc_number}") if doc.source_document_id else None
+    allocated = allocate_number(
+        db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "MOV", rev.movement_date.year), ctx.company.id
+    )
+    rev.number, rev.doc_number = allocated.number, allocated.formatted
+    db.add(rev)
+
+
+# ---------------------------------------------------------------------------
+# Entrada de stock a partir de Compras (recepção de mercadoria)
+# ---------------------------------------------------------------------------
+def stock_in(db: Session, ctx: CompanyContext, warehouse_id: str, lines: list[tuple[str, Decimal, Decimal]],
+             *, source_type: str, source_document_id: str, source_ref: str | None) -> StockMovement:
+    """Dá entrada de stock (entrada confirmada) e actualiza o custo médio. `lines`: (item_id, quantidade, custo)."""
+    mov = StockMovement(
+        tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, movement_type="in", status="confirmed",
+        warehouse_id=warehouse_id, movement_date=today(), source_type=source_type,
+        source_document_id=source_document_id, source_ref=source_ref, confirmed_at=utcnow(),
+        confirmed_by=ctx.user.id, created_by=ctx.user.id,
+    )
+    for item_id, qty, cost in lines:
+        item = db.get(Item, item_id)
+        bal = _balance(db, ctx, warehouse_id, item_id)
+        _apply(bal, 1, qty, cost, item.code if item else item_id)
+        mov.lines.append(StockMovementLine(item_id=item_id, direction=1, quantity=qty, unit_cost=cost))
+    allocated = allocate_number(
+        db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "MOV", mov.movement_date.year), ctx.company.id
+    )
+    mov.number, mov.doc_number = allocated.number, allocated.formatted
+    db.add(mov)
+    return mov

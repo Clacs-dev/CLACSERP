@@ -1,0 +1,225 @@
+from collections import defaultdict
+from datetime import date
+from decimal import Decimal
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Query, Response, status
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from app.core.catalog import SALES_DOC_TYPES
+from app.core.database import get_db
+from app.core.deps import CompanyContext, require_permission
+from app.core.errors import AppError
+from app.models import Customer, Item, Salesperson, SalesDocument
+from app.schemas.common import Page
+from app.schemas.sales import (
+    ConvertIn,
+    ProposalDecisionIn,
+    ReasonIn,
+    ReportRow,
+    SalesDocumentIn,
+    SalesDocumentOut,
+    SalesDocumentSummaryOut,
+    SalesReportOut,
+)
+from app.services import sales as svc
+from app.services.lookup import get_in_company
+
+router = APIRouter(prefix="/sales", tags=["Vendas"])
+
+READ = require_permission("sales.documents.read")
+WRITE = require_permission("sales.documents.write")
+ISSUE = require_permission("sales.documents.issue")
+APPROVE = require_permission("sales.documents.approve")
+CANCEL = require_permission("sales.documents.cancel")
+
+
+def _doc(db: Session, ctx: CompanyContext, doc_id: str) -> SalesDocument:
+    return get_in_company(db, SalesDocument, doc_id, ctx.company.id, "Documento")
+
+
+def _out(db: Session, doc: SalesDocument) -> SalesDocumentOut:
+    db.commit()
+    db.refresh(doc)
+    return SalesDocumentOut.build(doc)
+
+
+@router.get("/document-types", summary="Tipos de documento de venda e conversões permitidas")
+def document_types(_: CompanyContext = Depends(READ)):
+    return {k: {"name": v.name, "fiscal": v.fiscal, "targets": list(v.targets)} for k, v in SALES_DOC_TYPES.items()}
+
+
+@router.get("/documents", response_model=Page[SalesDocumentSummaryOut])
+def list_documents(
+    doc_type: str | None = None,
+    status_: str | None = Query(None, alias="status"),
+    customer_id: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    q: str | None = Query(None, description="Número do documento ou nome do cliente"),
+    page: int = Query(1, ge=1),
+    size: int = Query(50, ge=1, le=200),
+    ctx: CompanyContext = Depends(READ),
+    db: Session = Depends(get_db),
+):
+    query = select(SalesDocument).where(SalesDocument.company_id == ctx.company.id)
+    if doc_type:
+        query = query.where(SalesDocument.doc_type == doc_type.upper())
+    if status_:
+        query = query.where(SalesDocument.status == status_)
+    if customer_id:
+        query = query.where(SalesDocument.customer_id == customer_id)
+    if date_from:
+        query = query.where(SalesDocument.issue_date >= date_from)
+    if date_to:
+        query = query.where(SalesDocument.issue_date <= date_to)
+    if q:
+        like = f"%{q}%"
+        query = query.where(or_(SalesDocument.doc_number.ilike(like), SalesDocument.customer_name.ilike(like)))
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    docs = db.scalars(
+        query.order_by(SalesDocument.issue_date.desc(), SalesDocument.created_at.desc())
+        .offset((page - 1) * size)
+        .limit(size)
+    ).all()
+    return Page(items=docs, total=total, page=page, size=size)
+
+
+@router.get("/documents/{doc_id}", response_model=SalesDocumentOut)
+def get_document(doc_id: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return SalesDocumentOut.build(_doc(db, ctx, doc_id))
+
+
+@router.post("/documents", response_model=SalesDocumentOut, status_code=status.HTTP_201_CREATED,
+             summary="Criar rascunho (totais calculados no servidor)")
+def create_document(data: SalesDocumentIn, ctx: CompanyContext = Depends(WRITE), db: Session = Depends(get_db)):
+    if SALES_DOC_TYPES.get(data.doc_type.upper(), None) and SALES_DOC_TYPES[data.doc_type.upper()].requires_source:
+        raise AppError("sales.source_required", "Crie a nota de crédito a partir da factura (/convert).", 422, "doc_type")
+    doc = svc.save_draft(db, ctx, data)
+    svc.log_action(db, ctx, "create", doc, {"doc_type": doc.doc_type, "total": str(doc.total)})
+    return _out(db, doc)
+
+
+@router.put("/documents/{doc_id}", response_model=SalesDocumentOut, summary="Substituir rascunho")
+def update_document(doc_id: str, data: SalesDocumentIn, ctx: CompanyContext = Depends(WRITE), db: Session = Depends(get_db)):
+    doc = svc.save_draft(db, ctx, data, _doc(db, ctx, doc_id))
+    svc.log_action(db, ctx, "update", doc, {"total": str(doc.total)})
+    return _out(db, doc)
+
+
+@router.delete("/documents/{doc_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Eliminar rascunho")
+def delete_document(doc_id: str, ctx: CompanyContext = Depends(WRITE), db: Session = Depends(get_db)):
+    svc.delete_draft(db, ctx, _doc(db, ctx, doc_id))
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/documents/{doc_id}/issue", response_model=SalesDocumentOut,
+             summary="Emitir (idempotente: repetir não cria outro número)")
+def issue_document(doc_id: str, ctx: CompanyContext = Depends(ISSUE), db: Session = Depends(get_db)):
+    return _out(db, svc.issue(db, ctx, _doc(db, ctx, doc_id)))
+
+
+@router.post("/documents/{doc_id}/approve", response_model=SalesDocumentOut)
+def approve_document(doc_id: str, ctx: CompanyContext = Depends(APPROVE), db: Session = Depends(get_db)):
+    return _out(db, svc.approve(db, ctx, _doc(db, ctx, doc_id)))
+
+
+@router.post("/documents/{doc_id}/reject", response_model=SalesDocumentOut, summary="Devolver a rascunho")
+def reject_document(doc_id: str, data: ReasonIn, ctx: CompanyContext = Depends(APPROVE), db: Session = Depends(get_db)):
+    return _out(db, svc.reject(db, ctx, _doc(db, ctx, doc_id), data.reason))
+
+
+@router.post("/documents/{doc_id}/convert", response_model=SalesDocumentOut, status_code=status.HTTP_201_CREATED,
+             summary="Converter (ex.: proposta→encomenda, encomenda→guia/factura, factura→nota de crédito)")
+def convert_document(doc_id: str, data: ConvertIn, ctx: CompanyContext = Depends(WRITE), db: Session = Depends(get_db)):
+    return _out(db, svc.convert(db, ctx, _doc(db, ctx, doc_id), data))
+
+
+@router.post("/documents/{doc_id}/decision", response_model=SalesDocumentOut, summary="Proposta aceite ou rejeitada")
+def decide_proposal(doc_id: str, data: ProposalDecisionIn, ctx: CompanyContext = Depends(WRITE), db: Session = Depends(get_db)):
+    return _out(db, svc.decide_proposal(db, ctx, _doc(db, ctx, doc_id), data.decision, data.reason))
+
+
+@router.post("/documents/{doc_id}/cancel", response_model=SalesDocumentOut,
+             summary="Anular proposta, encomenda ou guia (documentos fiscais: usar nota de crédito)")
+def cancel_document(doc_id: str, data: ReasonIn, ctx: CompanyContext = Depends(CANCEL), db: Session = Depends(get_db)):
+    return _out(db, svc.cancel(db, ctx, _doc(db, ctx, doc_id), data.reason))
+
+
+# ---------------------------------------------------------------------------
+# Relatório (§4.7): documentos fiscais emitidos, na moeda base, NC a subtrair.
+# ---------------------------------------------------------------------------
+@router.get("/reports/summary", response_model=SalesReportOut)
+def sales_summary(
+    date_from: date,
+    date_to: date,
+    group_by: Literal["customer", "item", "salesperson", "month", "doc_type"] = "customer",
+    ctx: CompanyContext = Depends(require_permission("sales.reports.read")),
+    db: Session = Depends(get_db),
+):
+    if date_to < date_from:
+        raise AppError("report.dates", "A data final é anterior à inicial.", 422, "date_to")
+    counted = [k for k, v in SALES_DOC_TYPES.items() if v.sign != 0]
+    docs = db.scalars(
+        select(SalesDocument).where(
+            SalesDocument.company_id == ctx.company.id,
+            SalesDocument.doc_type.in_(counted),
+            SalesDocument.number.is_not(None),
+            SalesDocument.status != "cancelled",
+            SalesDocument.issue_date.between(date_from, date_to),
+        )
+    ).all()
+
+    acc: dict[str, dict] = defaultdict(lambda: {"docs": set(), "qty": Decimal(0), "base": Decimal(0), "tax": Decimal(0)})
+    for doc in docs:
+        sign = SALES_DOC_TYPES[doc.doc_type].sign
+        rate = doc.exchange_rate
+        if group_by == "item":
+            for line in doc.lines:
+                row = acc[line.item_id]
+                row["docs"].add(doc.id)
+                row["qty"] += sign * line.quantity
+                row["base"] += sign * svc.money(line.base_amount * rate)
+                row["tax"] += sign * svc.money(line.tax_amount * rate)
+            continue
+        key = {
+            "customer": doc.customer_id,
+            "salesperson": doc.salesperson_id or "-",
+            "month": doc.issue_date.strftime("%Y-%m"),
+            "doc_type": doc.doc_type,
+        }[group_by]
+        row = acc[key]
+        row["docs"].add(doc.id)
+        row["base"] += sign * svc.money(doc.tax_base * rate)
+        row["tax"] += sign * svc.money(doc.tax_total * rate)
+
+    labels = _labels(db, ctx, group_by, acc.keys())
+    rows = [
+        ReportRow(
+            key=k, label=labels.get(k, k), documents=len(v["docs"]),
+            quantity=v["qty"] if group_by == "item" else None,
+            base=v["base"], tax=v["tax"], total=v["base"] + v["tax"],
+        )
+        for k, v in acc.items()
+    ]
+    rows.sort(key=lambda r: r.total, reverse=True)
+    base = sum((r.base for r in rows), Decimal(0))
+    tax = sum((r.tax for r in rows), Decimal(0))
+    totals = ReportRow(key="total", label="Total", documents=len(docs), base=base, tax=tax, total=base + tax)
+    return SalesReportOut(group_by=group_by, date_from=date_from, date_to=date_to,
+                          currency=ctx.company.base_currency, rows=rows, totals=totals)
+
+
+def _labels(db: Session, ctx: CompanyContext, group_by: str, keys) -> dict[str, str]:
+    keys = [k for k in keys if k != "-"]
+    if group_by == "customer":
+        return dict(db.execute(select(Customer.id, Customer.name).where(Customer.id.in_(keys))).all())
+    if group_by == "item":
+        return {i: f"{c} — {d}" for i, c, d in db.execute(select(Item.id, Item.code, Item.description).where(Item.id.in_(keys))).all()}
+    if group_by == "salesperson":
+        return {**dict(db.execute(select(Salesperson.id, Salesperson.name).where(Salesperson.id.in_(keys))).all()), "-": "Sem vendedor"}
+    if group_by == "doc_type":
+        return {k: SALES_DOC_TYPES[k].name for k in keys}
+    return {}

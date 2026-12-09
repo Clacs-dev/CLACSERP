@@ -1,0 +1,254 @@
+from fastapi import APIRouter, Depends, Query, Response, status
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.core.deps import CompanyContext, require_permission
+from app.models import GoodsReceipt, PurchaseInvoice, PurchaseOrder, Requisition, Supplier
+from app.schemas.common import Page
+from app.schemas.purchasing import (
+    DecisionIn,
+    InvoiceIn,
+    InvoiceOut,
+    OrderIn,
+    OrderOut,
+    ReasonIn,
+    ReceiptIn,
+    ReceiptOut,
+    RequisitionIn,
+    RequisitionOut,
+    SupplierIn,
+    SupplierOut,
+)
+from app.services import purchasing as svc
+from app.services.lookup import get_in_company
+
+router = APIRouter(prefix="/purchasing", tags=["Compras"])
+
+READ = require_permission("purchasing.read")
+SUP = require_permission("purchasing.suppliers.write")
+REQW = require_permission("purchasing.requisitions.write")
+ORD = require_permission("purchasing.orders.write")
+RCP = require_permission("purchasing.receipts.write")
+INV = require_permission("purchasing.invoices.write")
+
+
+def _commit(db: Session, obj):
+    db.commit()
+    db.refresh(obj)
+    return obj
+
+
+# ---------------------------------------------------------------------------
+# Fornecedores
+# ---------------------------------------------------------------------------
+@router.get("/suppliers", response_model=Page[SupplierOut])
+def list_suppliers(
+    q: str | None = Query(None, description="Código, nome ou NIF"),
+    status_: str | None = Query(None, alias="status"),
+    page: int = Query(1, ge=1),
+    size: int = Query(50, ge=1, le=200),
+    ctx: CompanyContext = Depends(READ),
+    db: Session = Depends(get_db),
+):
+    query = select(Supplier).where(Supplier.company_id == ctx.company.id)
+    if status_:
+        query = query.where(Supplier.status == status_)
+    if q:
+        like = f"%{q}%"
+        query = query.where(or_(Supplier.code.ilike(like), Supplier.legal_name.ilike(like), Supplier.nif.ilike(like)))
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = db.scalars(query.order_by(Supplier.legal_name).offset((page - 1) * size).limit(size)).all()
+    return Page(items=rows, total=total, page=page, size=size)
+
+
+@router.post("/suppliers", response_model=SupplierOut, status_code=status.HTTP_201_CREATED)
+def create_supplier(data: SupplierIn, ctx: CompanyContext = Depends(SUP), db: Session = Depends(get_db)):
+    return _commit(db, svc.create_supplier(db, ctx, data))
+
+
+@router.get("/suppliers/{supplier_id}", response_model=SupplierOut)
+def get_supplier(supplier_id: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return get_in_company(db, Supplier, supplier_id, ctx.company.id, "Fornecedor")
+
+
+@router.patch("/suppliers/{supplier_id}", response_model=SupplierOut)
+def update_supplier(supplier_id: str, data: SupplierIn, ctx: CompanyContext = Depends(SUP), db: Session = Depends(get_db)):
+    supplier = get_in_company(db, Supplier, supplier_id, ctx.company.id, "Fornecedor")
+    return _commit(db, svc.update_supplier(db, ctx, supplier, data))
+
+
+# ---------------------------------------------------------------------------
+# Requisições
+# ---------------------------------------------------------------------------
+def _req(db, ctx, rid) -> Requisition:
+    return get_in_company(db, Requisition, rid, ctx.company.id, "Requisição")
+
+
+@router.get("/requisitions", response_model=Page[RequisitionOut])
+def list_requisitions(
+    status_: str | None = Query(None, alias="status"),
+    page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
+    ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
+):
+    query = select(Requisition).where(Requisition.company_id == ctx.company.id)
+    if status_:
+        query = query.where(Requisition.status == status_)
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = db.scalars(query.order_by(Requisition.created_at.desc()).offset((page - 1) * size).limit(size)).all()
+    return Page(items=rows, total=total, page=page, size=size)
+
+
+@router.post("/requisitions", response_model=RequisitionOut, status_code=status.HTTP_201_CREATED)
+def create_requisition(data: RequisitionIn, ctx: CompanyContext = Depends(REQW), db: Session = Depends(get_db)):
+    return _commit(db, svc.create_requisition(db, ctx, data))
+
+
+@router.get("/requisitions/{rid}", response_model=RequisitionOut)
+def get_requisition(rid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return _req(db, ctx, rid)
+
+
+@router.post("/requisitions/{rid}/submit", response_model=RequisitionOut)
+def submit_requisition(rid: str, ctx: CompanyContext = Depends(REQW), db: Session = Depends(get_db)):
+    return _commit(db, svc.submit_requisition(db, ctx, _req(db, ctx, rid)))
+
+
+@router.post("/requisitions/{rid}/decision", response_model=RequisitionOut, summary="Aprovar ou rejeitar requisição")
+def decide_requisition(rid: str, data: DecisionIn, ctx: CompanyContext = Depends(REQW), db: Session = Depends(get_db)):
+    return _commit(db, svc.decide_requisition(db, ctx, _req(db, ctx, rid), data.decision == "approved", data.reason))
+
+
+# ---------------------------------------------------------------------------
+# Encomendas
+# ---------------------------------------------------------------------------
+def _order(db, ctx, oid) -> PurchaseOrder:
+    return get_in_company(db, PurchaseOrder, oid, ctx.company.id, "Encomenda")
+
+
+@router.get("/orders", response_model=Page[OrderOut])
+def list_orders(
+    supplier_id: str | None = None,
+    status_: str | None = Query(None, alias="status"),
+    page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
+    ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
+):
+    query = select(PurchaseOrder).where(PurchaseOrder.company_id == ctx.company.id)
+    if supplier_id:
+        query = query.where(PurchaseOrder.supplier_id == supplier_id)
+    if status_:
+        query = query.where(PurchaseOrder.status == status_)
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = db.scalars(query.order_by(PurchaseOrder.created_at.desc()).offset((page - 1) * size).limit(size)).all()
+    return Page(items=rows, total=total, page=page, size=size)
+
+
+@router.post("/orders", response_model=OrderOut, status_code=status.HTTP_201_CREATED)
+def create_order(data: OrderIn, ctx: CompanyContext = Depends(ORD), db: Session = Depends(get_db)):
+    return _commit(db, svc.create_order(db, ctx, data))
+
+
+@router.get("/orders/{oid}", response_model=OrderOut)
+def get_order(oid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return _order(db, ctx, oid)
+
+
+@router.post("/orders/{oid}/issue", response_model=OrderOut, summary="Emitir/aprovar a encomenda (idempotente)")
+def issue_order(oid: str, ctx: CompanyContext = Depends(ORD), db: Session = Depends(get_db)):
+    return _commit(db, svc.issue_order(db, ctx, _order(db, ctx, oid)))
+
+
+@router.post("/orders/{oid}/cancel", response_model=OrderOut)
+def cancel_order(oid: str, data: ReasonIn, ctx: CompanyContext = Depends(ORD), db: Session = Depends(get_db)):
+    return _commit(db, svc.cancel_order(db, ctx, _order(db, ctx, oid), data.reason))
+
+
+@router.post("/orders/{oid}/receipts", response_model=ReceiptOut, status_code=status.HTTP_201_CREATED,
+             summary="Criar recepção da encomenda (rascunho; linhas vazias = tudo o que falta)")
+def create_receipt(oid: str, data: ReceiptIn, ctx: CompanyContext = Depends(RCP), db: Session = Depends(get_db)):
+    return _commit(db, svc.create_receipt(db, ctx, _order(db, ctx, oid), data))
+
+
+# ---------------------------------------------------------------------------
+# Recepções
+# ---------------------------------------------------------------------------
+def _receipt(db, ctx, rid) -> GoodsReceipt:
+    return get_in_company(db, GoodsReceipt, rid, ctx.company.id, "Recepção")
+
+
+@router.get("/receipts", response_model=Page[ReceiptOut])
+def list_receipts(
+    order_id: str | None = None,
+    status_: str | None = Query(None, alias="status"),
+    page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
+    ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
+):
+    query = select(GoodsReceipt).where(GoodsReceipt.company_id == ctx.company.id)
+    if order_id:
+        query = query.where(GoodsReceipt.order_id == order_id)
+    if status_:
+        query = query.where(GoodsReceipt.status == status_)
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = db.scalars(query.order_by(GoodsReceipt.created_at.desc()).offset((page - 1) * size).limit(size)).all()
+    return Page(items=rows, total=total, page=page, size=size)
+
+
+@router.get("/receipts/{rid}", response_model=ReceiptOut)
+def get_receipt(rid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return _receipt(db, ctx, rid)
+
+
+@router.post("/receipts/{rid}/confirm", response_model=ReceiptOut, summary="Confirmar recepção (dá entrada no stock)")
+def confirm_receipt(rid: str, ctx: CompanyContext = Depends(RCP), db: Session = Depends(get_db)):
+    return _commit(db, svc.confirm_receipt(db, ctx, _receipt(db, ctx, rid)))
+
+
+@router.post("/receipts/{rid}/cancel", response_model=ReceiptOut)
+def cancel_receipt(rid: str, data: ReasonIn, ctx: CompanyContext = Depends(RCP), db: Session = Depends(get_db)):
+    return _commit(db, svc.cancel_receipt(db, ctx, _receipt(db, ctx, rid), data.reason))
+
+
+# ---------------------------------------------------------------------------
+# Facturas de fornecedor
+# ---------------------------------------------------------------------------
+def _invoice(db, ctx, iid) -> PurchaseInvoice:
+    return get_in_company(db, PurchaseInvoice, iid, ctx.company.id, "Factura")
+
+
+@router.get("/invoices", response_model=Page[InvoiceOut])
+def list_invoices(
+    supplier_id: str | None = None,
+    status_: str | None = Query(None, alias="status"),
+    page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
+    ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
+):
+    query = select(PurchaseInvoice).where(PurchaseInvoice.company_id == ctx.company.id)
+    if supplier_id:
+        query = query.where(PurchaseInvoice.supplier_id == supplier_id)
+    if status_:
+        query = query.where(PurchaseInvoice.status == status_)
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = db.scalars(query.order_by(PurchaseInvoice.created_at.desc()).offset((page - 1) * size).limit(size)).all()
+    return Page(items=rows, total=total, page=page, size=size)
+
+
+@router.post("/invoices", response_model=InvoiceOut, status_code=status.HTTP_201_CREATED,
+             summary="Registar factura de fornecedor (bloqueia duplicados por fornecedor/número)")
+def create_invoice(data: InvoiceIn, ctx: CompanyContext = Depends(INV), db: Session = Depends(get_db)):
+    return _commit(db, svc.create_invoice(db, ctx, data))
+
+
+@router.get("/invoices/{iid}", response_model=InvoiceOut)
+def get_invoice(iid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return _invoice(db, ctx, iid)
+
+
+@router.post("/invoices/{iid}/validate", response_model=InvoiceOut,
+             summary="Validar factura (cria obrigação em Contas Correntes via evento)")
+def validate_invoice(iid: str, ctx: CompanyContext = Depends(INV), db: Session = Depends(get_db)):
+    return _commit(db, svc.validate_invoice(db, ctx, _invoice(db, ctx, iid)))
+
+
+@router.post("/invoices/{iid}/cancel", response_model=InvoiceOut)
+def cancel_invoice(iid: str, data: ReasonIn, ctx: CompanyContext = Depends(INV), db: Session = Depends(get_db)):
+    return _commit(db, svc.cancel_invoice(db, ctx, _invoice(db, ctx, iid), data.reason))

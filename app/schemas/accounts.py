@@ -1,0 +1,81 @@
+from datetime import date
+from decimal import Decimal
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field
+
+from app.schemas.common import ORMModel
+
+Amount = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2)]
+
+
+class OpenItemOut(BaseModel):
+    id: str
+    kind: str
+    party_type: str
+    party_id: str
+    party_name: str | None
+    source_doc_type: str
+    source_doc_number: str | None
+    issue_date: date
+    due_date: date | None
+    currency: str
+    original_amount: Decimal
+    settled_amount: Decimal
+    balance: Decimal
+    status: str
+    overdue: bool
+
+
+class AllocationIn(BaseModel):
+    open_item_id: str
+    amount: Amount
+
+
+class SettlementIn(BaseModel):
+    party_id: str
+    amount: Amount
+    account_id: str | None = None   # conta de tesouraria onde o dinheiro entra/sai (opcional)
+    settlement_date: date | None = None
+    method: Literal["cash", "transfer", "tpa", "cheque", "other"] = "transfer"
+    reference: str | None = Field(default=None, max_length=60)
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    notes: str | None = Field(default=None, max_length=300)
+    allocations: list[AllocationIn] = []  # vazio = fica tudo por aplicar (adiantamento)
+
+
+class AllocateIn(BaseModel):
+    allocations: list[AllocationIn] = Field(min_length=1)
+
+
+class AllocationOut(ORMModel):
+    id: str
+    open_item_id: str
+    amount: Decimal
+
+
+class SettlementOut(ORMModel):
+    id: str
+    number: int | None
+    doc_number: str | None
+    kind: str
+    party_type: str
+    party_id: str
+    party_name: str | None
+    settlement_date: date
+    method: str
+    reference: str | None
+    currency: str
+    amount: Decimal
+    allocated_amount: Decimal
+    unapplied: Decimal
+    status: str
+    allocations: list[AllocationOut]
+
+
+class PartyBalanceOut(BaseModel):
+    party_id: str
+    party_name: str | None
+    open_count: int
+    balance: Decimal
+    overdue: Decimal

@@ -1,0 +1,171 @@
+from collections import defaultdict
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field
+
+from app.schemas.common import ORMModel
+
+Qty = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=4)]
+Price = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=4)]
+Pct = Annotated[Decimal, Field(ge=0, le=100, max_digits=7, decimal_places=4)]
+
+
+class SalesLineIn(BaseModel):
+    item_id: str
+    quantity: Qty
+    unit_price: Price | None = Field(default=None, description="Omitido: lista de preços do cliente ou preço do artigo")
+    discount_pct: Pct | None = None
+    tax_code_id: str | None = Field(default=None, description="Omitido: imposto do artigo")
+    description: str | None = Field(default=None, max_length=300)
+    source_line_id: str | None = None
+
+
+class SalesDocumentIn(BaseModel):
+    doc_type: str = Field(min_length=1, max_length=10)
+    series_id: str
+    customer_id: str
+    issue_date: date | None = Field(default=None, description="Omitido: hoje")
+    due_date: date | None = None
+    currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    exchange_rate: Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=6)] | None = None
+    price_list_id: str | None = None
+    salesperson_id: str | None = None
+    payment_terms_days: int | None = Field(default=None, ge=0, le=365)
+    delivery_address: str | None = Field(default=None, max_length=400)
+    reason: str | None = Field(default=None, max_length=300)
+    notes: str | None = Field(default=None, max_length=1000)
+    lines: list[SalesLineIn] = Field(min_length=1, max_length=500)
+
+
+class ConvertLineIn(BaseModel):
+    source_line_id: str
+    quantity: Qty
+
+
+class ConvertIn(BaseModel):
+    target_type: str
+    series_id: str
+    issue_date: date | None = None
+    reason: str | None = Field(default=None, max_length=300)
+    lines: list[ConvertLineIn] | None = Field(default=None, description="Omitido: todas as quantidades pendentes")
+
+
+class ReasonIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=300)
+
+
+class ProposalDecisionIn(BaseModel):
+    decision: Literal["accepted", "rejected"]
+    reason: str | None = Field(default=None, max_length=300)
+
+
+class SalesLineOut(ORMModel):
+    id: str
+    line_no: int
+    item_id: str
+    item_code: str
+    description: str
+    is_service: bool
+    unit_code: str
+    quantity: Decimal
+    unit_price: Decimal
+    discount_pct: Decimal
+    tax_code_id: str
+    tax_code: str
+    tax_rate: Decimal
+    exemption_code: str | None
+    exemption_reason: str | None
+    gross_amount: Decimal
+    discount_amount: Decimal
+    base_amount: Decimal
+    tax_amount: Decimal
+    line_total: Decimal
+    source_line_id: str | None
+    qty_converted: Decimal
+    qty_delivered: Decimal
+    qty_invoiced: Decimal
+    qty_credited: Decimal
+
+
+class TaxSummary(BaseModel):
+    tax_code: str
+    tax_rate: Decimal
+    exemption_code: str | None
+    base: Decimal
+    tax: Decimal
+
+
+class SalesDocumentSummaryOut(ORMModel):
+    id: str
+    doc_type: str
+    doc_number: str | None
+    status: str
+    issue_date: date
+    due_date: date | None
+    customer_id: str
+    customer_name: str
+    customer_nif: str | None
+    currency: str
+    total: Decimal
+    source_document_id: str | None
+    created_at: datetime
+
+
+class SalesDocumentOut(SalesDocumentSummaryOut):
+    series_id: str
+    number: int | None
+    customer_address: str | None
+    delivery_address: str | None
+    salesperson_id: str | None
+    price_list_id: str | None
+    exchange_rate: Decimal
+    payment_terms_days: int
+    reason: str | None
+    notes: str | None
+    gross_total: Decimal
+    discount_total: Decimal
+    tax_base: Decimal
+    tax_total: Decimal
+    issued_at: datetime | None
+    issued_by: str | None
+    submitted_by: str | None
+    approved_by: str | None
+    approved_at: datetime | None
+    cancelled_at: datetime | None
+    lines: list[SalesLineOut]
+    tax_summary: list[TaxSummary] = []
+
+    @classmethod
+    def build(cls, doc) -> "SalesDocumentOut":
+        out = cls.model_validate(doc)
+        groups: dict[tuple, list[Decimal]] = defaultdict(lambda: [Decimal(0), Decimal(0)])
+        for line in doc.lines:
+            key = (line.tax_code, line.tax_rate, line.exemption_code)
+            groups[key][0] += line.base_amount
+            groups[key][1] += line.tax_amount
+        out.tax_summary = [
+            TaxSummary(tax_code=k[0], tax_rate=k[1], exemption_code=k[2], base=v[0], tax=v[1])
+            for k, v in sorted(groups.items(), key=lambda kv: kv[0][0])
+        ]
+        return out
+
+
+class ReportRow(BaseModel):
+    key: str
+    label: str
+    documents: int
+    quantity: Decimal | None = None
+    base: Decimal
+    tax: Decimal
+    total: Decimal
+
+
+class SalesReportOut(BaseModel):
+    group_by: str
+    date_from: date
+    date_to: date
+    currency: str
+    rows: list[ReportRow]
+    totals: ReportRow

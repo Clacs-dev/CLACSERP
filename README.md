@@ -1,0 +1,237 @@
+# CLACS ERP — Backend (API)
+
+API do CLACS ERP em **Python + FastAPI + SQLAlchemy 2 + Alembic**, com **SQLite**.
+Segue o *Documento Mestre de Especificação Funcional e Técnica v1.0* (02/12/2026).
+
+## Estado: Fases 0–8 concluídas (§17.1) — todas as fases do plano de implementação
+
+Fundação, Vendas, Inventários, Compras, Contas Correntes, Tesouraria, Contabilidade, RH e Integrações/BI.
+Os módulos de evolução (Contabilidade, RH) e a integração fiscal AGT ficam numa baseline técnica a validar
+com profissionais (contabilista/fiscalista) em Angola; cada fase tem sub-itens deixados para "fase b".
+
+### Fase 0 — Fundação
+
+| Área | Endpoints (`/api/v1`) |
+|---|---|
+| Autenticação (JWT) | `POST /auth/token`, `GET /auth/me` |
+| Empresas | `GET/POST /companies`, `GET/PATCH /companies/current` |
+| Utilizadores e acessos | `GET/POST /users`, `GET/PATCH /users/{id}`, `POST/DELETE /users/{id}/assignments` |
+| Perfis e permissões | `GET /permissions`, `GET/POST /roles`, `PATCH /roles/{id}` |
+| Séries documentais | `GET /document-types`, `GET/POST /series`, `POST /series/{id}/close` |
+| Auditoria | `GET /audit-logs` |
+| Sistema | `GET /health` |
+
+### Fase 1 — Cadastros e Vendas
+
+| Área | Endpoints (`/api/v1`) |
+|---|---|
+| Configuração | `GET/POST/PUT /tax-codes`, `/units`, `/item-categories`, `/salespersons` |
+| Artigos | `GET/POST /items`, `GET/PATCH /items/{id}` (pesquisa `q`, paginação) |
+| Listas de preços | `GET/POST /price-lists`, `PUT /price-lists/{id}` |
+| Clientes | `GET/POST /customers`, `GET/PATCH /customers/{id}` (contactos e moradas de entrega) |
+| Documentos de venda | `GET/POST /sales/documents`, `GET/PUT/DELETE /sales/documents/{id}` |
+| Ciclo do documento | `POST .../issue`, `.../approve`, `.../reject`, `.../convert`, `.../decision`, `.../cancel` |
+| Relatório | `GET /sales/reports/summary?group_by=customer\|item\|salesperson\|month\|doc_type` |
+
+**Tipos:** PP proforma, ECL encomenda, GR guia, FT factura, FR factura-recibo, NC nota de crédito, ND nota de débito.
+Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR→NC.
+
+**Regras principais:**
+- Totais sempre calculados no servidor: por linha, arredondados a 2 casas; IVA sobre a base depois do desconto.
+- Rascunho → emitir. Desconto de linha acima de `companies.max_discount_pct` (10% por defeito) fica *pendente de aprovação*, sem número; aprova quem tem `sales.documents.approve` e não foi quem submeteu.
+- Emitir é idempotente: repetir a chamada devolve o mesmo número.
+- Datas: não futuras; numa série fiscal, não anteriores ao último documento emitido; ano = exercício da série.
+- Documentos fiscais emitidos (FT, FR, NC, ND) não se editam nem se anulam: corrigem-se com NC/ND. A NC usa sempre o preço, o desconto e o imposto da factura e não pode creditar mais do que foi facturado.
+- PP, ECL e GR podem ser anulados com motivo, se não tiverem documentos emitidos a partir deles; anular uma guia devolve a quantidade à encomenda.
+- Os dados fiscais do cliente são copiados no momento da emissão.
+- Cada emissão grava um evento na tabela `domain_events` (outbox), que Inventários e Contas Correntes vão consumir.
+
+**Valores por defeito de cada empresa:** IVA 14%, 7%, 5% e Isento (M00); unidades UN, KG, L, M, CX, H, SRV; armazéns PRINCIPAL (por defeito) e TRANSITO. **As taxas e os códigos de isenção têm de ser validados por um especialista fiscal.**
+
+**Ainda não incluído (fases seguintes ou validação AGT):** saldos e limite de crédito do cliente (Fase 4), assinatura/hash AGT, SAF-T e impressão PDF.
+
+### Fase 2 — Inventários
+
+| Área | Endpoints (`/api/v1`) |
+|---|---|
+| Armazéns | `GET/POST /inventory/warehouses`, `PATCH /inventory/warehouses/{id}` |
+| Existências | `GET /inventory/stock` (físico, reservado, disponível, custo médio) |
+| Kardex | `GET /inventory/stock/kardex?item_id=` |
+| Movimentos | `GET/POST /inventory/movements`, `POST .../confirm`, `.../cancel` (in, out, adjustment_in, adjustment_out) |
+| Transferências | `GET/POST /inventory/transfers`, `POST .../dispatch`, `.../receive`, `.../cancel` |
+| Reservas | `GET /inventory/reservations` |
+
+**Regras principais:**
+- Valorização por **custo médio ponderado**: o custo médio do saldo é recalculado nas entradas; as saídas saem a esse custo.
+- **Disponível = físico − reservado.** Não se permite stock negativo (a saída/guia é bloqueada se o físico não chegar).
+- Só os movimentos **confirmados** afectam os saldos. Um movimento confirmado não se anula: corrige-se com um movimento de sentido contrário.
+- Numeração atómica por série (`MOV`, `TRF`), criada automaticamente por exercício.
+- **Integração com Vendas** (na mesma transacção da emissão, pelos eventos de §11.4): emitir a **encomenda (ECL)** reserva o stock disponível; emitir a **guia (GR)** dá baixa física e liberta a reserva; **anular a guia** repõe o stock e volta a reservar na encomenda.
+- Transferências entre armazéns passam pelo armazém de **trânsito** (expedir → receber), levando o custo da origem ao destino.
+
+**Ainda não incluído (Fase 2b):** lotes, números de série, validade, inventário físico (contagens) e valorização FIFO.
+
+### Fase 3 — Compras
+
+| Área | Endpoints (`/api/v1`) |
+|---|---|
+| Fornecedores | `GET/POST /purchasing/suppliers`, `GET/PATCH /purchasing/suppliers/{id}` |
+| Requisições | `GET/POST /purchasing/requisitions`, `POST .../submit`, `.../decision` |
+| Encomendas | `GET/POST /purchasing/orders`, `GET /orders/{id}`, `POST .../issue`, `.../cancel` |
+| Recepções | `POST /purchasing/orders/{id}/receipts`, `GET /purchasing/receipts`, `POST .../confirm`, `.../cancel` |
+| Facturas de fornecedor | `GET/POST /purchasing/invoices`, `POST .../validate`, `.../cancel` |
+
+**Fluxo:** requisição (aprovação interna) → encomenda → recepção → factura do fornecedor.
+
+**Regras principais:**
+- A **recepção confirmada dá entrada no stock** (via Inventários), ao custo da compra (preço líquido de desconto), e actualiza o custo médio do artigo.
+- Não se recebe nem se factura **acima do pendente** da encomenda; a encomenda passa a *parcialmente recebida* / *recebida* conforme as quantidades.
+- **Fornecedor inactivo** não recebe encomendas novas.
+- **Factura duplicada** (mesmo fornecedor + número) é bloqueada.
+- **Validar a factura** gera o evento `PurchaseInvoiceValidated` (outbox), que as Contas Correntes (Fase 4) vão consumir para criar a obrigação de pagamento.
+- Totais calculados no servidor; numeração por série `REQ`, `ECF`, `VGR`, `VFT`.
+
+**Ainda não incluído (Fase 3b):** cotações/RFQ e comparação de propostas, devoluções a fornecedores, avaliação de fornecedores e dados bancários/contactos do fornecedor.
+
+### Fase 4 — Contas Correntes
+
+| Área | Endpoints (`/api/v1`) |
+|---|---|
+| Documentos em aberto | `GET /accounts/open-items?kind=receivable\|payable`, `POST /accounts/sync` |
+| Saldos por parceiro | `GET /accounts/balances?kind=receivable\|payable` |
+| Recebimentos (clientes) | `POST /accounts/receipts` |
+| Pagamentos (fornecedores) | `POST /accounts/payments` |
+| Liquidações | `GET /accounts/settlements`, `GET /accounts/settlements/{id}`, `POST .../allocate` |
+
+**Como funciona:**
+- Os **documentos em aberto** nascem dos eventos de facturação, consumidos na mesma transacção da emissão: as **facturas de venda** (FT/FR/ND) criam contas a **receber** do cliente (a nota de crédito NC entra com sinal negativo), e as **facturas de fornecedor validadas** criam contas a **pagar**.
+- `POST /accounts/sync` materializa documentos de facturas emitidas **antes** deste módulo existir (idempotente, pelo outbox `domain_events`).
+- Um **recebimento/pagamento** aloca-se a vários documentos; um documento recebe várias liquidações. Não se aloca acima do saldo em aberto nem acima do valor da liquidação.
+- O que fica por aplicar numa liquidação é um **adiantamento**, aplicável mais tarde com `/allocate`.
+- Saldos e antiguidade (vencidos) derivam dos documentos em aberto.
+
+**Ainda não incluído (Fase 4b):** compensação nota de crédito ↔ factura, gestão de cobranças (contactos, promessas) e estorno de liquidações.
+
+### Fase 5 — Tesouraria
+
+| Área | Endpoints (`/api/v1`) |
+|---|---|
+| Contas (bancos e caixas) | `GET/POST /treasury/accounts`, `GET/PATCH /treasury/accounts/{id}` |
+| Posição de liquidez | `GET /treasury/position` (por moeda) |
+| Movimentos | `GET/POST /treasury/movements`, `POST .../confirm`, `.../reconcile`, `.../cancel` |
+| Transferências internas | `GET/POST /treasury/transfers`, `POST .../execute`, `.../cancel` |
+
+**Como funciona:**
+- Contas de **banco** ou **caixa**, cada uma com saldo inicial e **saldo actual** (= inicial + movimentos confirmados).
+- Um movimento em **rascunho não afecta o saldo**; ao **confirmar**, entra/sai da conta. Uma **caixa** não pode ficar negativa (os bancos admitem descoberto). A **reconciliação** marca o movimento como conferido com o extracto.
+- **Transferências internas** (inclui depósitos e levantamentos) movem dinheiro entre contas, com encargos opcionais; ao executar, geram os movimentos nas duas contas.
+- **Ligação às Contas Correntes:** ao registar um recebimento ou pagamento pode indicar-se a **conta de tesouraria** (`account_id`); o dinheiro entra/sai de facto, com um movimento confirmado ligado à liquidação.
+
+**Ainda não incluído (Fase 5b):** sessões de caixa (abertura/fecho/sangria), importação de extractos (CSV/OFX) e correspondência automática, fluxo de caixa previsional e aprovações de pagamento.
+
+### Fase 6 — Contabilidade (módulo de evolução)
+
+> ⚠️ **Baseline técnica.** O plano de contas por defeito e as regras de lançamento são simplificados e **têm de ser validados por um contabilista habilitado em Angola** antes de uso real (§9).
+
+| Área | Endpoints (`/api/v1`) |
+|---|---|
+| Plano de contas | `GET/POST /accounting/accounts`, `PATCH .../{id}` |
+| Diários | `GET/POST /accounting/journals` |
+| Períodos | `GET/POST /accounting/periods`, `POST .../close`, `.../reopen` |
+| Mapeamento de contas | `GET/PUT /accounting/mapping` |
+| Lançamentos | `GET/POST /accounting/entries`, `POST .../post`, `.../cancel` |
+| Automático | `POST /accounting/sync` |
+| Relatórios | `GET /accounting/trial-balance` |
+
+**Como funciona:**
+- **Partida dobrada:** cada lançamento tem de ter débitos = créditos, contas de movimento activas e período **aberto**; só os lançamentos *efectuados* (posted) entram no balancete.
+- Cada empresa nasce com um **plano de contas, diários, período do ano e mapeamento** por defeito (seed), para o módulo funcionar logo — a rever pelo contabilista.
+- **`POST /accounting/sync`** lança automaticamente as facturas ainda não contabilizadas, pelo mapeamento: factura de venda → Dr Clientes / Cr Vendas / Cr IVA a pagar; nota de crédito → o inverso; factura de fornecedor → Dr Compras / Dr IVA a recuperar / Cr Fornecedores. É um consumidor independente do outbox (marca os eventos já lançados), por isso é idempotente.
+
+**Ainda não incluído (Fase 6b):** imobilizado e depreciações, demonstrações financeiras (balanço, DR), mapas fiscais/declarativos, razão e extracto detalhado por conta, e dimensões analíticas além do centro de custo.
+
+### Fase 7 — Recursos Humanos (módulo de evolução)
+
+> ⚠️ **Baseline técnica.** As regras legais de retenções e contribuições (INSS, IRT, etc.) modelam-se como componentes e **têm de ser validadas com a legislação laboral e fiscal angolana**.
+
+| Área | Endpoints (`/api/v1`) |
+|---|---|
+| Colaboradores | `GET/POST /hr/employees`, `GET/PATCH .../{id}`, `PUT .../{id}/components` |
+| Componentes salariais | `GET/POST /hr/components`, `PATCH .../{id}` |
+| Processamento salarial | `GET/POST /hr/payroll-runs`, `GET .../{id}`, `POST .../approve`, `.../close`, `.../cancel` |
+
+**Como funciona:**
+- Cada **colaborador** tem salário base e **componentes** atribuídos (abonos/descontos), cada um com valor **fixo** ou **percentagem do salário base**.
+- O **processamento mensal** gera um recibo por colaborador activo: **ilíquido** = base + abonos, **descontos** = soma dos descontos, **líquido** = ilíquido − descontos; com os totais do processamento.
+- Ciclo do processamento: rascunho → aprovado → fechado (cancelável enquanto não fechado); um mês não se processa duas vezes.
+
+**Ainda não incluído (Fase 7b):** assiduidade/férias/ausências, tabelas legais de IRT/INSS, integração automática com a Contabilidade e a Tesouraria, geração de recibos em PDF e avaliação/formação.
+
+### Fase 8 — Integrações e BI
+
+| Área | Endpoints (`/api/v1`) |
+|---|---|
+| Painel consolidado | `GET /bi/dashboard` |
+| Série de vendas | `GET /bi/sales-monthly?year=` |
+| Eventos de integração | `GET /bi/events?only_pending=` |
+| Exportação CSV | `GET /bi/export/datasets`, `GET /bi/export/{dataset}.csv` |
+
+**Como funciona:**
+- Camada de **leitura** sobre os módulos existentes (não cria tabelas).
+- **Painel** com vendas e compras do ano, saldos a receber/a pagar (e vencidos), posição de tesouraria por moeda, valor de stock ao custo médio, último processamento salarial e se há eventos por processar.
+- **Exportação CSV** de clientes, fornecedores, artigos, documentos em aberto, existências e lançamentos.
+- **Vista do outbox** (`domain_events`) para acompanhar a integração entre módulos.
+
+**Ainda não incluído (Fase 8b):** conectores externos (importação/migração de dados), relatórios avançados configuráveis e demonstrações financeiras.
+
+### Integração entre módulos (§11) — ponta a ponta
+
+Os ciclos de compra e de venda estão ligados de ponta a ponta pelos eventos do outbox (`domain_events`):
+
+- **Eventos emitidos:** `PurchaseOrderApproved`, `GoodsReceiptConfirmed`, `PurchaseInvoiceValidated`, `SalesOrderApproved`, `GoodsDispatched`, `SalesInvoiceIssued`, `SalesCreditNoteIssued`, `CustomerReceiptConfirmed`, `SupplierPaymentExecuted`.
+- **Efeitos automáticos:** a guia dá baixa de stock e a encomenda reserva (Inventários); a recepção confirmada dá entrada de stock ao custo (Inventários); as facturas criam documentos em aberto (Contas Correntes); os recebimentos/pagamentos movem dinheiro (Tesouraria) e liquidam os documentos.
+- **Contabilização (`POST /accounting/sync`):** facturas de venda/compra e **recebimentos/pagamentos** geram lançamentos automáticos, pelo mapeamento de contas (inclui caixa/banco e diário de tesouraria). Consumidor idempotente, por `accounting_event_log`.
+- **Limite de crédito:** a emissão de encomenda/factura é bloqueada se levar o saldo a receber do cliente acima do seu `credit_limit`.
+
+**Fica para depois (endurecimento, não funcional):** cabeçalho `Idempotency-Key`, fila de erros com repetição automática, workflow de aprovação de pagamentos, MFA/cifragem/backups/CI-CD e os conectores externos (AGT, bancos, Primavera, mensagens).
+
+Documentação interactiva: `http://localhost:8000/docs`.
+
+### Conceitos
+- **Organização (tenant)** contém uma ou várias **empresas**. Todos os dados operacionais têm `tenant_id` e `company_id`.
+- **Empresa activa** é indicada em cada pedido pelo cabeçalho `X-Company-Id`. O backend valida o acesso e as permissões em cada endpoint.
+- **Administrador da organização** (`is_tenant_admin`) gere empresas, utilizadores e perfis. Os restantes utilizadores recebem **perfis por empresa** (`company_admin`, `auditor`, ou perfis próprios).
+- **Séries**: numeração atómica por empresa, tipo documental e exercício (`app/services/series.py`). Formato: `FT A2026/15`. Uma série fechada deixa de numerar.
+- **Auditoria**: cada operação grava quem, o quê, quando, valores anteriores/novos, IP e `correlation_id` na mesma transacção.
+- **Erros** têm sempre o formato `{"error": {"code", "message", "field", "correlation_id"}}`.
+- **Dinheiro**: usar `DecimalType` (`app/models/base.py`), nunca `Float`.
+
+## Correr localmente
+
+```powershell
+cd E:\CLACS_ERP\BACKEND
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements-dev.txt
+copy .env.example .env      # preencher SECRET_KEY e BOOTSTRAP_ADMIN_*
+.venv\Scripts\alembic upgrade head
+.venv\Scripts\python -m scripts.seed
+.venv\Scripts\uvicorn app.main:app --reload
+```
+
+Testes: `.venv\Scripts\python -m pytest`
+
+Nova migração depois de alterar modelos:
+`.venv\Scripts\alembic revision --autogenerate -m "descricao"`
+
+## Deploy no Render
+
+O `render.yaml` define o serviço (com `rootDir: BACKEND`). O arranque corre migrações, depois o seed (idempotente) e depois a API.
+
+**SQLite no Render precisa de disco persistente** (plano pago, 1 instância). No plano Free a base de dados é apagada em cada deploy. Para passar a PostgreSQL basta mudar `DATABASE_URL` e instalar `psycopg`: os modelos e as migrações já são compatíveis.
+
+Variáveis a preencher no painel: `CORS_ORIGINS`, `BOOTSTRAP_COMPANY_NAME`, `BOOTSTRAP_COMPANY_NIF`, `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD`.
+
+## Próximas fases
+2. Inventários (armazéns, movimentos, reservas, valorização) · 3. Compras · 4. Contas Correntes · 5. Tesouraria · 6. Contabilidade · 7. RH.
+
+Pendente de validação (§18.2): tipos documentais/AGT, impostos, plano de contas.

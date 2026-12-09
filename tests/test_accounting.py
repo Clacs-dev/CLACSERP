@@ -1,0 +1,129 @@
+from decimal import Decimal
+
+import pytest
+
+from app.core.clock import today
+from tests.conftest import login
+
+YEAR = today().year
+D = Decimal
+
+
+class Api:
+    def __init__(self, client, headers):
+        self.c, self.h = client, headers
+
+    def get(self, url):
+        return self.c.get(f"/api/v1{url}", headers=self.h)
+
+    def post(self, url, json=None):
+        return self.c.post(f"/api/v1{url}", json=json, headers=self.h)
+
+    def put(self, url, json=None):
+        return self.c.put(f"/api/v1{url}", json=json, headers=self.h)
+
+    def ok(self, method, url, json=None, code=None):
+        r = self.get(url) if method == "get" else getattr(self, method)(url, json)
+        assert r.status_code in ((code,) if code else (200, 201)), r.text
+        return r.json()
+
+
+@pytest.fixture()
+def api(client, org_a):
+    return Api(client, {**login(client, org_a["admin_email"]), "X-Company-Id": org_a["company_id"]})
+
+
+@pytest.fixture()
+def book(api):
+    accounts = {a["code"]: a["id"] for a in api.ok("get", "/accounting/accounts")}
+    journals = {j["code"]: j["id"] for j in api.ok("get", "/accounting/journals")}
+    periods = api.ok("get", "/accounting/periods")
+    return {"accounts": accounts, "journals": journals, "periods": periods}
+
+
+def _tb(api):
+    return {r["account_code"]: r for r in api.ok("get", f"/accounting/trial-balance")}
+
+
+# ---------------------------------------------------------------------------
+# Defaults
+# ---------------------------------------------------------------------------
+def test_defaults_seeded(api, book):
+    assert {"11", "12", "31", "32", "3431", "3432", "61", "71"} <= set(book["accounts"])
+    assert {"VD", "CP", "TZ", "OD"} <= set(book["journals"])
+    assert any(p["code"] == str(YEAR) and p["status"] == "open" for p in book["periods"])
+    assert api.ok("get", "/accounting/mapping") is not None
+
+
+# ---------------------------------------------------------------------------
+# Lançamentos manuais
+# ---------------------------------------------------------------------------
+def test_manual_entry_post_and_trial_balance(api, book):
+    a = book["accounts"]
+    entry = api.ok("post", "/accounting/entries", {"journal_id": book["journals"]["OD"], "description": "Teste",
+        "lines": [{"account_id": a["12"], "debit": "1000"}, {"account_id": a["71"], "credit": "1000"}]}, 201)
+    assert entry["status"] == "draft"
+    posted = api.ok("post", f"/accounting/entries/{entry['id']}/post")
+    assert posted["status"] == "posted" and posted["doc_number"] == f"LC A{YEAR}/1"
+    tb = _tb(api)
+    assert D(tb["12"]["debit"]) == 1000 and D(tb["71"]["credit"]) == 1000
+
+
+def test_unbalanced_entry_rejected(api, book):
+    a = book["accounts"]
+    r = api.post("/accounting/entries", {"journal_id": book["journals"]["OD"],
+        "lines": [{"account_id": a["12"], "debit": "1000"}, {"account_id": a["71"], "credit": "500"}]})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "accounting.unbalanced"
+
+
+def test_cannot_post_in_closed_period(api, book):
+    a = book["accounts"]
+    period = next(p for p in book["periods"] if p["code"] == str(YEAR))
+    api.ok("post", f"/accounting/periods/{period['id']}/close")
+    entry = api.ok("post", "/accounting/entries", {"journal_id": book["journals"]["OD"],
+        "lines": [{"account_id": a["12"], "debit": "100"}, {"account_id": a["71"], "credit": "100"}]}, 201)
+    r = api.post(f"/accounting/entries/{entry['id']}/post")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "accounting.period_closed"
+
+
+# ---------------------------------------------------------------------------
+# Lançamentos automáticos a partir das facturas
+# ---------------------------------------------------------------------------
+def test_sync_posts_sales_invoice(api, book):
+    taxes = {t["code"]: t["id"] for t in api.ok("get", "/tax-codes")}
+    units = {u["code"]: u["id"] for u in api.ok("get", "/units")}
+    goods = api.ok("post", "/items", {"code": "A001", "description": "Cadeira", "unit_id": units["UN"],
+                                      "tax_code_id": taxes["IVA14"], "sale_price": "1000"}, 201)
+    customer = api.ok("post", "/customers", {"code": "C001", "name": "Cliente Um", "payment_terms_days": 30}, 201)
+    ft = api.ok("post", "/series", {"doc_type": "FT", "code": "A", "fiscal_year": YEAR, "is_default": True})["id"]
+    doc = api.ok("post", "/sales/documents", {"doc_type": "FT", "series_id": ft, "customer_id": customer["id"],
+                 "lines": [{"item_id": goods["id"], "quantity": "10", "unit_price": "1000"}]}, 201)
+    api.ok("post", f"/sales/documents/{doc['id']}/issue")
+
+    assert api.ok("post", "/accounting/sync")["posted"] == 1
+    tb = _tb(api)
+    assert D(tb["31"]["debit"]) == D("11400") and D(tb["71"]["credit"]) == D("10000") and D(tb["3431"]["credit"]) == D("1400")
+    # idempotente: não volta a lançar
+    assert api.ok("post", "/accounting/sync")["posted"] == 0
+
+
+def test_sync_posts_receipt_to_cash_or_bank(api, book):
+    # factura + recebimento numa conta de banco de tesouraria -> lançamentos de venda e de recebimento
+    taxes = {t["code"]: t["id"] for t in api.ok("get", "/tax-codes")}
+    units = {u["code"]: u["id"] for u in api.ok("get", "/units")}
+    goods = api.ok("post", "/items", {"code": "A001", "description": "Cadeira", "unit_id": units["UN"],
+                                      "tax_code_id": taxes["IVA14"], "sale_price": "1000"}, 201)
+    customer = api.ok("post", "/customers", {"code": "C001", "name": "Cliente Um"}, 201)
+    ft = api.ok("post", "/series", {"doc_type": "FT", "code": "A", "fiscal_year": YEAR, "is_default": True})["id"]
+    doc = api.ok("post", "/sales/documents", {"doc_type": "FT", "series_id": ft, "customer_id": customer["id"],
+                 "lines": [{"item_id": goods["id"], "quantity": "10", "unit_price": "1000"}]}, 201)
+    api.ok("post", f"/sales/documents/{doc['id']}/issue")
+    item = api.ok("get", f"/accounts/open-items?kind=receivable&party_id={customer['id']}")["items"][0]
+    banco = api.ok("post", "/treasury/accounts", {"code": "BANCO", "name": "Banco", "account_type": "bank"}, 201)["id"]
+    api.ok("post", "/accounts/receipts", {"party_id": customer["id"], "amount": "11400.00", "account_id": banco,
+           "allocations": [{"open_item_id": item["id"], "amount": "11400.00"}]}, 201)
+
+    assert api.ok("post", "/accounting/sync")["posted"] == 2   # factura + recebimento
+    tb = _tb(api)
+    # banco (12) debitado pelo recebimento; clientes (31) fica saldado (débito factura = crédito recebimento)
+    assert D(tb["12"]["debit"]) == D("11400") and D(tb["31"]["balance"]) == 0

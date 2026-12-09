@@ -1,0 +1,67 @@
+import uuid
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+
+from app.api.v1 import api_router
+from app.core.config import get_settings
+from app.core.context import correlation_id_var
+from app.core.database import SessionLocal
+from app.core.errors import error_response, register_error_handlers
+from app.services.bootstrap import sync_permissions
+
+settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    # O catálogo de permissões acompanha sempre o código.
+    with SessionLocal() as db:
+        sync_permissions(db)
+        db.commit()
+    yield
+
+
+app = FastAPI(
+    title=settings.app_name,
+    version="0.1.0",
+    description="CLACS ERP — API. Fase 0: Fundação (organizações, empresas, utilizadores, permissões, séries e auditoria).",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["X-Correlation-Id"],
+)
+
+
+@app.middleware("http")
+async def correlation_id_middleware(request: Request, call_next):
+    cid = request.headers.get("X-Correlation-Id") or str(uuid.uuid4())
+    token = correlation_id_var.set(cid[:64])
+    try:
+        response = await call_next(request)
+    finally:
+        correlation_id_var.reset(token)
+    response.headers["X-Correlation-Id"] = cid[:64]
+    return response
+
+
+register_error_handlers(app)
+app.include_router(api_router)
+
+
+@app.get("/health", tags=["Sistema"])
+def health():
+    try:
+        with SessionLocal() as db:
+            db.execute(text("SELECT 1"))
+    except Exception:
+        return error_response(503, "database_unavailable", "Base de dados indisponível.")
+    return {"status": "ok", "version": app.version}

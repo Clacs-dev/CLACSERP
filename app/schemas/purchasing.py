@@ -1,0 +1,239 @@
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field
+
+from app.schemas.common import ORMModel
+
+Code = Annotated[str, Field(min_length=1, max_length=30, pattern=r"^[A-Za-z0-9_.\-]+$")]
+Qty = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=4)]
+Price = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=4)]
+Pct = Annotated[Decimal, Field(ge=0, le=100, max_digits=7, decimal_places=4)]
+
+
+# ---------- Fornecedores ----------
+class SupplierIn(BaseModel):
+    code: Code
+    legal_name: str = Field(min_length=2, max_length=200)
+    nif: str | None = Field(default=None, max_length=30)
+    country: str = Field(default="AO", min_length=2, max_length=2)
+    email: str | None = Field(default=None, max_length=200)
+    phone: str | None = Field(default=None, max_length=50)
+    address: str | None = Field(default=None, max_length=300)
+    city: str | None = Field(default=None, max_length=100)
+    payment_terms_days: int = Field(default=30, ge=0, le=365)
+    currency: str = Field(default="AOA", min_length=3, max_length=3)
+    status: Literal["active", "inactive"] = "active"
+
+
+class SupplierOut(ORMModel):
+    id: str
+    code: str
+    legal_name: str
+    nif: str | None
+    country: str
+    email: str | None
+    phone: str | None
+    address: str | None
+    city: str | None
+    payment_terms_days: int
+    currency: str
+    status: str
+
+
+# ---------- Requisições ----------
+class RequisitionLineIn(BaseModel):
+    item_id: str
+    quantity: Qty
+    estimated_price: Price | None = None
+    note: str | None = Field(default=None, max_length=300)
+
+
+class RequisitionIn(BaseModel):
+    department: str = Field(min_length=1, max_length=100)
+    requester: str = Field(min_length=1, max_length=200)
+    cost_center: str | None = Field(default=None, max_length=60)
+    priority: Literal["low", "normal", "high", "urgent"] = "normal"
+    justification: str | None = Field(default=None, max_length=500)
+    needed_date: date | None = None
+    requisition_date: date | None = None
+    lines: list[RequisitionLineIn] = Field(min_length=1)
+
+
+class RequisitionLineOut(ORMModel):
+    id: str
+    item_id: str
+    item_code: str
+    description: str
+    quantity: Decimal
+    estimated_price: Decimal
+    note: str | None
+
+
+class RequisitionOut(ORMModel):
+    id: str
+    number: int | None
+    doc_number: str | None
+    status: str
+    department: str
+    requester: str
+    cost_center: str | None
+    priority: str
+    justification: str | None
+    needed_date: date | None
+    requisition_date: date
+    lines: list[RequisitionLineOut]
+
+
+# ---------- Encomendas ----------
+class OrderLineIn(BaseModel):
+    item_id: str
+    description: str | None = Field(default=None, max_length=200)
+    quantity: Qty
+    unit_price: Price
+    discount_pct: Pct = Decimal(0)
+    tax_code_id: str | None = None
+
+
+class OrderIn(BaseModel):
+    supplier_id: str
+    warehouse_id: str
+    requisition_id: str | None = None
+    order_date: date | None = None
+    expected_date: date | None = None
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    exchange_rate: Decimal | None = Field(default=None, gt=0)
+    payment_terms_days: int | None = Field(default=None, ge=0, le=365)
+    lines: list[OrderLineIn] = Field(min_length=1)
+
+
+class OrderLineOut(ORMModel):
+    id: str
+    item_id: str
+    item_code: str
+    description: str
+    quantity: Decimal
+    unit_price: Decimal
+    discount_pct: Decimal
+    tax_rate: Decimal
+    base_amount: Decimal
+    tax_amount: Decimal
+    qty_received: Decimal
+    qty_invoiced: Decimal
+
+
+class OrderOut(ORMModel):
+    id: str
+    number: int | None
+    doc_number: str | None
+    status: str
+    supplier_id: str
+    supplier_name: str | None
+    warehouse_id: str
+    requisition_id: str | None
+    order_date: date
+    expected_date: date | None
+    currency: str
+    payment_terms_days: int
+    gross_total: Decimal
+    discount_total: Decimal
+    tax_base: Decimal
+    tax_total: Decimal
+    total: Decimal
+    lines: list[OrderLineOut]
+
+
+# ---------- Recepções ----------
+class ReceiptLineIn(BaseModel):
+    order_line_id: str
+    quantity: Qty
+
+
+class ReceiptIn(BaseModel):
+    receipt_date: date | None = None
+    notes: str | None = Field(default=None, max_length=300)
+    lines: list[ReceiptLineIn] = []  # vazio = recebe tudo o que falta
+
+
+class ReceiptLineOut(ORMModel):
+    id: str
+    order_line_id: str
+    item_id: str
+    quantity: Decimal
+    unit_cost: Decimal
+
+
+class ReceiptOut(ORMModel):
+    id: str
+    number: int | None
+    doc_number: str | None
+    status: str
+    order_id: str
+    supplier_id: str
+    warehouse_id: str
+    receipt_date: date
+    notes: str | None
+    lines: list[ReceiptLineOut]
+
+
+# ---------- Facturas de fornecedor ----------
+class InvoiceLineIn(BaseModel):
+    item_id: str
+    description: str | None = Field(default=None, max_length=200)
+    quantity: Qty
+    unit_price: Price
+    discount_pct: Pct = Decimal(0)
+    tax_code_id: str | None = None
+
+
+class InvoiceIn(BaseModel):
+    supplier_id: str
+    supplier_invoice_number: str = Field(min_length=1, max_length=60)
+    order_id: str | None = None
+    invoice_date: date | None = None
+    due_date: date | None = None
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    exchange_rate: Decimal | None = Field(default=None, gt=0)
+    lines: list[InvoiceLineIn] = []  # vazio com encomenda = o que falta facturar
+
+
+class InvoiceLineOut(ORMModel):
+    id: str
+    item_id: str
+    item_code: str
+    description: str
+    quantity: Decimal
+    unit_price: Decimal
+    discount_pct: Decimal
+    tax_rate: Decimal
+    base_amount: Decimal
+    tax_amount: Decimal
+
+
+class InvoiceOut(ORMModel):
+    id: str
+    number: int | None
+    doc_number: str | None
+    status: str
+    supplier_id: str
+    supplier_invoice_number: str
+    order_id: str | None
+    invoice_date: date
+    due_date: date | None
+    currency: str
+    gross_total: Decimal
+    discount_total: Decimal
+    tax_base: Decimal
+    tax_total: Decimal
+    total: Decimal
+    lines: list[InvoiceLineOut]
+
+
+class ReasonIn(BaseModel):
+    reason: str | None = Field(default=None, max_length=300)
+
+
+class DecisionIn(BaseModel):
+    decision: Literal["approved", "rejected"]
+    reason: str | None = Field(default=None, max_length=300)

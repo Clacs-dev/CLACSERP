@@ -1,0 +1,289 @@
+from datetime import date
+
+from fastapi import APIRouter, Depends, Query, Response, status
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.core.deps import CompanyContext, require_permission
+from app.core.errors import AppError
+from app.models import (
+    Item,
+    StockBalance,
+    StockMovement,
+    StockMovementLine,
+    StockReservation,
+    StockTransfer,
+    Warehouse,
+)
+from app.schemas.common import Page
+from app.schemas.inventory import (
+    MovementIn,
+    MovementOut,
+    ReasonIn,
+    ReservationOut,
+    StockBalanceOut,
+    TransferIn,
+    TransferOut,
+    WarehouseIn,
+    WarehouseOut,
+)
+from app.services import inventory as svc
+from app.services.lookup import ensure_unique_code, get_in_company
+
+router = APIRouter(prefix="/inventory", tags=["Inventários"])
+
+READ = require_permission("inventory.read")
+WH_WRITE = require_permission("inventory.warehouses.write")
+MOV_WRITE = require_permission("inventory.movements.write")
+MOV_CONFIRM = require_permission("inventory.movements.confirm")
+TRF_WRITE = require_permission("inventory.transfers.write")
+
+
+# ---------------------------------------------------------------------------
+# Armazéns
+# ---------------------------------------------------------------------------
+@router.get("/warehouses", response_model=list[WarehouseOut])
+def list_warehouses(ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return db.scalars(
+        select(Warehouse).where(Warehouse.company_id == ctx.company.id).order_by(Warehouse.code)
+    ).all()
+
+
+@router.post("/warehouses", response_model=WarehouseOut, status_code=status.HTTP_201_CREATED)
+def create_warehouse(data: WarehouseIn, ctx: CompanyContext = Depends(WH_WRITE), db: Session = Depends(get_db)):
+    ensure_unique_code(db, Warehouse, ctx.company.id, data.code, "armazém")
+    if data.is_default:
+        _clear_default(db, ctx)
+    wh = Warehouse(
+        tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, created_by=ctx.user.id,
+        **data.model_dump(),
+    )
+    db.add(wh)
+    db.commit()
+    db.refresh(wh)
+    return wh
+
+
+@router.patch("/warehouses/{warehouse_id}", response_model=WarehouseOut)
+def update_warehouse(warehouse_id: str, data: WarehouseIn, ctx: CompanyContext = Depends(WH_WRITE), db: Session = Depends(get_db)):
+    wh = get_in_company(db, Warehouse, warehouse_id, ctx.company.id, "Armazém")
+    ensure_unique_code(db, Warehouse, ctx.company.id, data.code, "armazém", exclude_id=wh.id)
+    if data.is_default and not wh.is_default:
+        _clear_default(db, ctx)
+    for field, value in data.model_dump().items():
+        setattr(wh, field, value)
+    wh.updated_by = ctx.user.id
+    db.commit()
+    db.refresh(wh)
+    return wh
+
+
+def _clear_default(db: Session, ctx: CompanyContext) -> None:
+    for wh in db.scalars(select(Warehouse).where(Warehouse.company_id == ctx.company.id, Warehouse.is_default.is_(True))):
+        wh.is_default = False
+
+
+# ---------------------------------------------------------------------------
+# Existências e Kardex
+# ---------------------------------------------------------------------------
+@router.get("/stock", response_model=list[StockBalanceOut], summary="Existências por armazém (com disponível)")
+def list_stock(
+    warehouse_id: str | None = None,
+    item_id: str | None = None,
+    ctx: CompanyContext = Depends(READ),
+    db: Session = Depends(get_db),
+):
+    query = select(StockBalance).where(StockBalance.company_id == ctx.company.id)
+    if warehouse_id:
+        query = query.where(StockBalance.warehouse_id == warehouse_id)
+    if item_id:
+        query = query.where(StockBalance.item_id == item_id)
+    balances = db.scalars(query).all()
+    return [
+        StockBalanceOut(
+            id=b.id, warehouse_id=b.warehouse_id, item_id=b.item_id, quantity=b.quantity,
+            reserved=b.reserved, avg_cost=b.avg_cost, available=svc.available(b),
+        )
+        for b in balances
+    ]
+
+
+@router.get("/stock/kardex", summary="Kardex: movimentos confirmados de um artigo")
+def kardex(
+    item_id: str,
+    warehouse_id: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    ctx: CompanyContext = Depends(READ),
+    db: Session = Depends(get_db),
+):
+    get_in_company(db, Item, item_id, ctx.company.id, "Artigo", "item_id")
+    query = (
+        select(StockMovement, StockMovementLine)
+        .join(StockMovementLine, StockMovementLine.movement_id == StockMovement.id)
+        .where(
+            StockMovement.company_id == ctx.company.id,
+            StockMovement.status == "confirmed",
+            StockMovementLine.item_id == item_id,
+        )
+    )
+    if warehouse_id:
+        query = query.where(StockMovement.warehouse_id == warehouse_id)
+    if date_from:
+        query = query.where(StockMovement.movement_date >= date_from)
+    if date_to:
+        query = query.where(StockMovement.movement_date <= date_to)
+    rows = db.execute(query.order_by(StockMovement.movement_date, StockMovement.created_at)).all()
+    return [
+        {
+            "movement_id": m.id, "doc_number": m.doc_number, "movement_type": m.movement_type,
+            "warehouse_id": m.warehouse_id, "date": m.movement_date.isoformat(), "source_ref": m.source_ref,
+            "direction": ln.direction, "quantity": str(ln.quantity), "unit_cost": str(ln.unit_cost),
+        }
+        for m, ln in rows
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Movimentos
+# ---------------------------------------------------------------------------
+def _movement(db: Session, ctx: CompanyContext, mov_id: str) -> StockMovement:
+    return get_in_company(db, StockMovement, mov_id, ctx.company.id, "Movimento")
+
+
+@router.get("/movements", response_model=Page[MovementOut])
+def list_movements(
+    warehouse_id: str | None = None,
+    movement_type: str | None = None,
+    status_: str | None = Query(None, alias="status"),
+    page: int = Query(1, ge=1),
+    size: int = Query(50, ge=1, le=200),
+    ctx: CompanyContext = Depends(READ),
+    db: Session = Depends(get_db),
+):
+    query = select(StockMovement).where(StockMovement.company_id == ctx.company.id)
+    if warehouse_id:
+        query = query.where(StockMovement.warehouse_id == warehouse_id)
+    if movement_type:
+        query = query.where(StockMovement.movement_type == movement_type)
+    if status_:
+        query = query.where(StockMovement.status == status_)
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    items = db.scalars(
+        query.order_by(StockMovement.created_at.desc()).offset((page - 1) * size).limit(size)
+    ).all()
+    return Page(items=items, total=total, page=page, size=size)
+
+
+@router.get("/movements/{mov_id}", response_model=MovementOut)
+def get_movement(mov_id: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return _movement(db, ctx, mov_id)
+
+
+@router.post("/movements", response_model=MovementOut, status_code=status.HTTP_201_CREATED,
+             summary="Registar movimento manual (rascunho)")
+def create_movement(data: MovementIn, ctx: CompanyContext = Depends(MOV_WRITE), db: Session = Depends(get_db)):
+    mov = svc.create_movement(db, ctx, data)
+    db.commit()
+    db.refresh(mov)
+    return mov
+
+
+@router.post("/movements/{mov_id}/confirm", response_model=MovementOut,
+             summary="Confirmar movimento (afecta os saldos; idempotente)")
+def confirm_movement(mov_id: str, ctx: CompanyContext = Depends(MOV_CONFIRM), db: Session = Depends(get_db)):
+    mov = svc.confirm_movement(db, ctx, _movement(db, ctx, mov_id))
+    db.commit()
+    db.refresh(mov)
+    return mov
+
+
+@router.post("/movements/{mov_id}/cancel", response_model=MovementOut, summary="Anular movimento em rascunho")
+def cancel_movement(mov_id: str, data: ReasonIn, ctx: CompanyContext = Depends(MOV_CONFIRM), db: Session = Depends(get_db)):
+    mov = svc.cancel_movement(db, ctx, _movement(db, ctx, mov_id), data.reason)
+    db.commit()
+    db.refresh(mov)
+    return mov
+
+
+# ---------------------------------------------------------------------------
+# Transferências
+# ---------------------------------------------------------------------------
+def _transfer(db: Session, ctx: CompanyContext, tid: str) -> StockTransfer:
+    return get_in_company(db, StockTransfer, tid, ctx.company.id, "Transferência")
+
+
+@router.get("/transfers", response_model=Page[TransferOut])
+def list_transfers(
+    status_: str | None = Query(None, alias="status"),
+    page: int = Query(1, ge=1),
+    size: int = Query(50, ge=1, le=200),
+    ctx: CompanyContext = Depends(READ),
+    db: Session = Depends(get_db),
+):
+    query = select(StockTransfer).where(StockTransfer.company_id == ctx.company.id)
+    if status_:
+        query = query.where(StockTransfer.status == status_)
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    items = db.scalars(
+        query.order_by(StockTransfer.created_at.desc()).offset((page - 1) * size).limit(size)
+    ).all()
+    return Page(items=items, total=total, page=page, size=size)
+
+
+@router.get("/transfers/{tid}", response_model=TransferOut)
+def get_transfer(tid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return _transfer(db, ctx, tid)
+
+
+@router.post("/transfers", response_model=TransferOut, status_code=status.HTTP_201_CREATED, summary="Criar transferência (rascunho)")
+def create_transfer(data: TransferIn, ctx: CompanyContext = Depends(TRF_WRITE), db: Session = Depends(get_db)):
+    transfer = svc.create_transfer(db, ctx, data)
+    db.commit()
+    db.refresh(transfer)
+    return transfer
+
+
+@router.post("/transfers/{tid}/dispatch", response_model=TransferOut,
+             summary="Expedir: o stock sai da origem para o trânsito")
+def dispatch_transfer(tid: str, ctx: CompanyContext = Depends(TRF_WRITE), db: Session = Depends(get_db)):
+    transfer = svc.dispatch_transfer(db, ctx, _transfer(db, ctx, tid))
+    db.commit()
+    db.refresh(transfer)
+    return transfer
+
+
+@router.post("/transfers/{tid}/receive", response_model=TransferOut,
+             summary="Receber: o stock entra no destino")
+def receive_transfer(tid: str, ctx: CompanyContext = Depends(TRF_WRITE), db: Session = Depends(get_db)):
+    transfer = svc.receive_transfer(db, ctx, _transfer(db, ctx, tid))
+    db.commit()
+    db.refresh(transfer)
+    return transfer
+
+
+@router.post("/transfers/{tid}/cancel", response_model=TransferOut, summary="Anular transferência em rascunho")
+def cancel_transfer(tid: str, data: ReasonIn, ctx: CompanyContext = Depends(TRF_WRITE), db: Session = Depends(get_db)):
+    transfer = svc.cancel_transfer(db, ctx, _transfer(db, ctx, tid), data.reason)
+    db.commit()
+    db.refresh(transfer)
+    return transfer
+
+
+# ---------------------------------------------------------------------------
+# Reservas
+# ---------------------------------------------------------------------------
+@router.get("/reservations", response_model=list[ReservationOut])
+def list_reservations(
+    status_: str | None = Query("active", alias="status"),
+    item_id: str | None = None,
+    ctx: CompanyContext = Depends(READ),
+    db: Session = Depends(get_db),
+):
+    query = select(StockReservation).where(StockReservation.company_id == ctx.company.id)
+    if status_:
+        query = query.where(StockReservation.status == status_)
+    if item_id:
+        query = query.where(StockReservation.item_id == item_id)
+    return db.scalars(query.order_by(StockReservation.created_at.desc())).all()

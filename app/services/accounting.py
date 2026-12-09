@@ -1,0 +1,241 @@
+"""Regras de negócio de Contabilidade (doc. mestre §9, Fase 6 — módulo de evolução).
+
+Lançamentos em partida dobrada (débito = crédito), por diário e período aberto. Lançamentos automáticos
+a partir dos eventos de facturação, usando o mapeamento de contas da empresa. As contas, o mapeamento e as
+regras de lançamento TÊM DE SER VALIDADOS por um contabilista habilitado em Angola.
+"""
+
+from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.clock import today
+from app.core.deps import CompanyContext
+from app.core.errors import AppError
+from app.models import (
+    Account,
+    AccountingEventLog,
+    AccountingPeriod,
+    AccountMapping,
+    DomainEvent,
+    Journal,
+    JournalEntry,
+    JournalEntryLine,
+)
+from app.models.base import utcnow
+from app.services import audit
+from app.services.lookup import get_in_company
+from app.services.series import allocate_number, ensure_series
+
+CENT = Decimal("0.01")
+ZERO = Decimal(0)
+CC_EVENTS = ("SalesInvoiceIssued", "SalesCreditNoteIssued", "PurchaseInvoiceValidated",
+             "CustomerReceiptConfirmed", "SupplierPaymentExecuted")
+
+
+def _event_date(p: dict) -> date:
+    return date.fromisoformat((p.get("issue_date") or p.get("invoice_date") or p.get("date"))[:10])
+
+
+def money(value) -> Decimal:
+    return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def _log(db, ctx, action, entity, entity_id, changes=None, reason=None):
+    audit.record(db, action=action, entity=entity, entity_id=entity_id, tenant_id=ctx.company.tenant_id,
+                 company_id=ctx.company.id, user_id=ctx.user.id, changes=changes, reason=reason)
+
+
+def _open_period(db: Session, ctx: CompanyContext, on: date) -> AccountingPeriod:
+    period = db.scalar(select(AccountingPeriod).where(
+        AccountingPeriod.company_id == ctx.company.id, AccountingPeriod.start_date <= on, AccountingPeriod.end_date >= on))
+    if period is None:
+        raise AppError("accounting.no_period", f"Não há período contabilístico para {on.isoformat()}.", 422, "entry_date")
+    if period.status != "open":
+        raise AppError("accounting.period_closed", f"O período {period.code} está fechado.", 409, "entry_date")
+    return period
+
+
+def _postable(db: Session, ctx: CompanyContext, account_id: str, field: str) -> Account:
+    acc = get_in_company(db, Account, account_id, ctx.company.id, "Conta", field)
+    if acc.status != "active" or not acc.is_postable:
+        raise AppError("accounting.account_not_postable", f"A conta {acc.code} não aceita lançamentos.", 422, field)
+    return acc
+
+
+def _build_lines(db: Session, ctx: CompanyContext, entry: JournalEntry, lines) -> None:
+    total_d, total_c = ZERO, ZERO
+    for i, ln in enumerate(lines):
+        acc = _postable(db, ctx, ln.account_id, f"lines.{i}.account_id")
+        debit, credit = money(ln.debit or 0), money(ln.credit or 0)
+        if (debit > 0) == (credit > 0):
+            raise AppError("accounting.line_side", "Cada linha tem débito OU crédito (um deles > 0).", 422, f"lines.{i}")
+        entry.lines.append(JournalEntryLine(account_id=acc.id, account_code=acc.code, debit=debit, credit=credit,
+                                            description=ln.description, cost_center=ln.cost_center))
+        total_d += debit
+        total_c += credit
+    if total_d != total_c:
+        raise AppError("accounting.unbalanced", f"Débitos ({total_d}) diferentes de créditos ({total_c}).", 422, "lines")
+    if total_d == 0:
+        raise AppError("accounting.empty", "O lançamento não tem valores.", 422, "lines")
+    entry.total_debit, entry.total_credit = total_d, total_c
+
+
+def create_entry(db: Session, ctx: CompanyContext, data) -> JournalEntry:
+    journal = get_in_company(db, Journal, data.journal_id, ctx.company.id, "Diário", "journal_id")
+    entry = JournalEntry(
+        tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, journal_id=journal.id,
+        entry_date=data.entry_date or today(), description=data.description, reference=data.reference,
+        status="draft", source_type="manual", created_by=ctx.user.id,
+    )
+    _build_lines(db, ctx, entry, data.lines)
+    db.add(entry)
+    db.flush()
+    _log(db, ctx, "create", "journal_entry", entry.id, {"journal": journal.code, "total": str(entry.total_debit)})
+    return entry
+
+
+def post_entry(db: Session, ctx: CompanyContext, entry: JournalEntry) -> JournalEntry:
+    if entry.status == "posted":
+        return entry
+    if entry.status != "draft":
+        raise AppError("accounting.not_draft", "Só se lançam movimentos em rascunho.", 409)
+    _open_period(db, ctx, entry.entry_date)
+    if entry.total_debit != entry.total_credit or entry.total_debit == 0:
+        raise AppError("accounting.unbalanced", "O lançamento não está equilibrado.", 422)
+    allocated = allocate_number(db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "LC", entry.entry_date.year),
+                                ctx.company.id)
+    entry.number, entry.doc_number = allocated.number, allocated.formatted
+    entry.status, entry.posted_at, entry.posted_by = "posted", utcnow(), ctx.user.id
+    _log(db, ctx, "post", "journal_entry", entry.id, {"doc_number": entry.doc_number})
+    return entry
+
+
+def cancel_entry(db: Session, ctx: CompanyContext, entry: JournalEntry, reason: str | None) -> JournalEntry:
+    if entry.status == "cancelled":
+        return entry
+    if entry.status != "draft":
+        raise AppError("accounting.cannot_cancel", "Um lançamento efectuado não se anula: use um lançamento inverso.", 409)
+    entry.status = "cancelled"
+    _log(db, ctx, "cancel", "journal_entry", entry.id, None, reason)
+    return entry
+
+
+# ---------------------------------------------------------------------------
+# Lançamentos automáticos a partir dos eventos de facturação
+# ---------------------------------------------------------------------------
+def _mapping(db: Session, ctx: CompanyContext) -> AccountMapping | None:
+    return db.scalar(select(AccountMapping).where(AccountMapping.company_id == ctx.company.id))
+
+
+def _cash_bank(m: AccountMapping, account_type: str | None) -> str | None:
+    if account_type == "cash":
+        return m.cash_account_id or m.bank_account_id
+    return m.bank_account_id or m.cash_account_id
+
+
+def _auto_entry(db: Session, ctx: CompanyContext, event: DomainEvent, m: AccountMapping) -> JournalEntry | None:
+    p = event.payload or {}
+    base, tax, total = money(p.get("tax_base", "0")), money(p.get("tax_total", "0")), money(p.get("total", "0"))
+    on = _event_date(p)
+    ref = p.get("doc_number")
+    if event.event_type == "PurchaseInvoiceValidated":
+        journal_id = m.purchases_journal_id
+        legs = [(m.purchases_account_id, base, ZERO), (m.vat_recoverable_account_id, tax, ZERO),
+                (m.suppliers_account_id, ZERO, total)]
+        desc = f"Factura de fornecedor {ref}"
+    elif event.event_type == "SalesCreditNoteIssued":
+        journal_id = m.sales_journal_id
+        legs = [(m.sales_account_id, base, ZERO), (m.vat_payable_account_id, tax, ZERO),
+                (m.customers_account_id, ZERO, total)]
+        desc = f"Nota de crédito {ref}"
+    elif event.event_type == "CustomerReceiptConfirmed":
+        amount = money(p.get("amount", "0"))
+        journal_id = m.treasury_journal_id or m.sales_journal_id
+        legs = [(_cash_bank(m, p.get("account_type")), amount, ZERO), (m.customers_account_id, ZERO, amount)]
+        desc = f"Recebimento {ref}"
+    elif event.event_type == "SupplierPaymentExecuted":
+        amount = money(p.get("amount", "0"))
+        journal_id = m.treasury_journal_id or m.purchases_journal_id
+        legs = [(m.suppliers_account_id, amount, ZERO), (_cash_bank(m, p.get("account_type")), ZERO, amount)]
+        desc = f"Pagamento {ref}"
+    else:  # SalesInvoiceIssued
+        journal_id = m.sales_journal_id
+        legs = [(m.customers_account_id, total, ZERO), (m.sales_account_id, ZERO, base),
+                (m.vat_payable_account_id, ZERO, tax)]
+        desc = f"Factura {ref}"
+
+    entry = JournalEntry(
+        tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, journal_id=journal_id, entry_date=on,
+        description=desc, reference=ref, status="posted", source_type=event.event_type, source_id=event.aggregate_id,
+        posted_at=utcnow(), posted_by=ctx.user.id, created_by=ctx.user.id,
+    )
+    total_d = total_c = ZERO
+    for account_id, debit, credit in legs:
+        if debit == 0 and credit == 0:
+            continue
+        acc = db.get(Account, account_id) if account_id else None
+        if acc is None:
+            return None  # mapeamento incompleto: não lança
+        entry.lines.append(JournalEntryLine(account_id=acc.id, account_code=acc.code, debit=debit, credit=credit,
+                                            description=desc))
+        total_d += debit
+        total_c += credit
+    if total_d != total_c or total_d == 0:
+        return None
+    entry.total_debit, entry.total_credit = total_d, total_c
+    allocated = allocate_number(db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "LC", on.year), ctx.company.id)
+    entry.number, entry.doc_number = allocated.number, allocated.formatted
+    db.add(entry)
+    return entry
+
+
+def sync(db: Session, ctx: CompanyContext) -> int:
+    """Lança os eventos de facturação ainda não contabilizados (consumidor independente, por AccountingEventLog)."""
+    m = _mapping(db, ctx)
+    if m is None:
+        raise AppError("accounting.no_mapping", "Configure primeiro o mapeamento de contas.", 409)
+    done = set(db.scalars(select(AccountingEventLog.event_id).where(AccountingEventLog.company_id == ctx.company.id)))
+    events = db.scalars(select(DomainEvent).where(
+        DomainEvent.company_id == ctx.company.id, DomainEvent.event_type.in_(CC_EVENTS)).order_by(DomainEvent.created_at)).all()
+    posted = 0
+    for ev in events:
+        if ev.id in done:
+            continue
+        on = _event_date(ev.payload or {})
+        period = db.scalar(select(AccountingPeriod).where(
+            AccountingPeriod.company_id == ctx.company.id,
+            AccountingPeriod.start_date <= on, AccountingPeriod.end_date >= on))
+        if period is None or period.status != "open":
+            continue  # sem período aberto: fica para quando o período existir/abrir
+        entry = _auto_entry(db, ctx, ev, m)
+        if entry is None:
+            continue
+        db.add(AccountingEventLog(company_id=ctx.company.id, event_id=ev.id, entry_id=entry.id, processed_at=utcnow()))
+        posted += 1
+    return posted
+
+
+# ---------------------------------------------------------------------------
+# Relatórios
+# ---------------------------------------------------------------------------
+def trial_balance(db: Session, ctx: CompanyContext, date_from: date | None, date_to: date | None) -> list[dict]:
+    query = select(JournalEntryLine, JournalEntry).join(JournalEntry, JournalEntryLine.entry_id == JournalEntry.id).where(
+        JournalEntry.company_id == ctx.company.id, JournalEntry.status == "posted")
+    if date_from:
+        query = query.where(JournalEntry.entry_date >= date_from)
+    if date_to:
+        query = query.where(JournalEntry.entry_date <= date_to)
+    acc: dict[str, dict] = {}
+    for line, _ in db.execute(query).all():
+        a = acc.setdefault(line.account_id, {"code": line.account_code, "debit": ZERO, "credit": ZERO})
+        a["debit"] += line.debit
+        a["credit"] += line.credit
+    names = dict(db.execute(select(Account.id, Account.name).where(Account.company_id == ctx.company.id)).all())
+    rows = [{"account_id": aid, "account_code": v["code"], "account_name": names.get(aid),
+             "debit": v["debit"], "credit": v["credit"], "balance": v["debit"] - v["credit"]}
+            for aid, v in acc.items()]
+    rows.sort(key=lambda r: r["account_code"] or "")
+    return rows

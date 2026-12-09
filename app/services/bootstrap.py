@@ -1,0 +1,171 @@
+"""Criação idempotente do catálogo de permissões, perfis de sistema e da primeira organização."""
+
+from dataclasses import dataclass
+from decimal import Decimal
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from datetime import date
+
+from app.core.catalog import (
+    DEFAULT_ACCOUNT_MAPPING,
+    DEFAULT_ACCOUNTS,
+    DEFAULT_JOURNALS,
+    DEFAULT_TAX_CODES,
+    DEFAULT_UNITS,
+    PERMISSIONS,
+    SYSTEM_ROLES,
+)
+from app.core.security import hash_password
+from app.models import (
+    Account,
+    AccountingPeriod,
+    AccountMapping,
+    Company,
+    Journal,
+    Permission,
+    Role,
+    TaxCode,
+    Tenant,
+    Unit,
+    User,
+    UserCompanyRole,
+    Warehouse,
+)
+from app.services import audit
+
+
+def sync_permissions(db: Session) -> None:
+    existing = {p.code: p for p in db.scalars(select(Permission))}
+    for code, (module, description) in PERMISSIONS.items():
+        perm = existing.get(code)
+        if perm is None:
+            db.add(Permission(code=code, module=module, description=description))
+        else:
+            perm.module, perm.description = module, description
+    db.flush()
+
+
+def ensure_system_roles(db: Session, tenant_id: str) -> dict[str, Role]:
+    perms = {p.code: p for p in db.scalars(select(Permission))}
+    roles = {r.code: r for r in db.scalars(select(Role).where(Role.tenant_id == tenant_id))}
+    for code, (name, perm_codes) in SYSTEM_ROLES.items():
+        role = roles.get(code)
+        if role is None:
+            role = Role(tenant_id=tenant_id, code=code, name=name, is_system=True)
+            db.add(role)
+            roles[code] = role
+        role.permissions = [perms[c] for c in perm_codes]
+    db.flush()
+    return roles
+
+
+def ensure_company_defaults(db: Session, company: Company) -> None:
+    """Impostos e unidades por defeito de uma empresa (idempotente)."""
+    taxes = set(db.scalars(select(TaxCode.code).where(TaxCode.company_id == company.id)))
+    for code, name, rate, exemption_code, exemption_reason in DEFAULT_TAX_CODES:
+        if code not in taxes:
+            db.add(
+                TaxCode(
+                    tenant_id=company.tenant_id, company_id=company.id, code=code, name=name, rate=Decimal(rate),
+                    exemption_code=exemption_code, exemption_reason=exemption_reason,
+                )
+            )
+    units = set(db.scalars(select(Unit.code).where(Unit.company_id == company.id)))
+    for code, name, decimals in DEFAULT_UNITS:
+        if code not in units:
+            db.add(Unit(tenant_id=company.tenant_id, company_id=company.id, code=code, name=name, decimals=decimals))
+    # Armazéns por defeito: principal (stock) e trânsito (transferências) — Fase 2.
+    warehouses = set(db.scalars(select(Warehouse.code).where(Warehouse.company_id == company.id)))
+    if "PRINCIPAL" not in warehouses:
+        db.add(Warehouse(tenant_id=company.tenant_id, company_id=company.id, code="PRINCIPAL",
+                         name="Armazém principal", is_default=True))
+    if "TRANSITO" not in warehouses:
+        db.add(Warehouse(tenant_id=company.tenant_id, company_id=company.id, code="TRANSITO",
+                         name="Trânsito", is_transit=True))
+    db.flush()
+    ensure_accounting_defaults(db, company)
+
+
+def ensure_accounting_defaults(db: Session, company: Company) -> None:
+    """Plano de contas, diários, período do ano e mapeamento por defeito (Fase 6, idempotente).
+    SIMPLIFICADO — a validar por contabilista habilitado em Angola (§9)."""
+    accounts = {a.code: a for a in db.scalars(select(Account).where(Account.company_id == company.id))}
+    for code, name, nature, postable in DEFAULT_ACCOUNTS:
+        if code not in accounts:
+            acc = Account(tenant_id=company.tenant_id, company_id=company.id, code=code, name=name,
+                          nature=nature, is_postable=postable)
+            db.add(acc)
+            accounts[code] = acc
+    journals = {j.code: j for j in db.scalars(select(Journal).where(Journal.company_id == company.id))}
+    for code, name, jtype in DEFAULT_JOURNALS:
+        if code not in journals:
+            j = Journal(tenant_id=company.tenant_id, company_id=company.id, code=code, name=name, journal_type=jtype)
+            db.add(j)
+            journals[code] = j
+    year = date.today().year
+    if not db.scalar(select(AccountingPeriod.id).where(AccountingPeriod.company_id == company.id,
+                                                       AccountingPeriod.code == str(year))):
+        db.add(AccountingPeriod(tenant_id=company.tenant_id, company_id=company.id, code=str(year),
+                                start_date=date(year, 1, 1), end_date=date(year, 12, 31), status="open"))
+    db.flush()
+    if not db.scalar(select(AccountMapping.id).where(AccountMapping.company_id == company.id)):
+        db.add(AccountMapping(
+            tenant_id=company.tenant_id, company_id=company.id,
+            customers_account_id=accounts[DEFAULT_ACCOUNT_MAPPING["customers"]].id,
+            suppliers_account_id=accounts[DEFAULT_ACCOUNT_MAPPING["suppliers"]].id,
+            sales_account_id=accounts[DEFAULT_ACCOUNT_MAPPING["sales"]].id,
+            purchases_account_id=accounts[DEFAULT_ACCOUNT_MAPPING["purchases"]].id,
+            vat_payable_account_id=accounts[DEFAULT_ACCOUNT_MAPPING["vat_payable"]].id,
+            vat_recoverable_account_id=accounts[DEFAULT_ACCOUNT_MAPPING["vat_recoverable"]].id,
+            cash_account_id=accounts["11"].id, bank_account_id=accounts["12"].id,
+            sales_journal_id=journals["VD"].id, purchases_journal_id=journals["CP"].id,
+            treasury_journal_id=journals["TZ"].id,
+        ))
+    db.flush()
+
+
+@dataclass
+class BootstrapInput:
+    tenant_code: str
+    tenant_name: str
+    company_code: str
+    company_name: str
+    admin_email: str
+    admin_password: str
+    admin_name: str = "Administrador"
+    company_nif: str | None = None
+
+
+def bootstrap_tenant(db: Session, data: BootstrapInput) -> tuple[Tenant, Company, User]:
+    """Cria organização, empresa, perfis e administrador. Devolve os existentes se já houver."""
+    sync_permissions(db)
+    tenant = db.scalar(select(Tenant).where(Tenant.code == data.tenant_code))
+    if tenant is not None:
+        company = db.scalar(select(Company).where(Company.tenant_id == tenant.id).order_by(Company.created_at))
+        admin = db.scalar(select(User).where(User.tenant_id == tenant.id, User.is_tenant_admin.is_(True)))
+        ensure_system_roles(db, tenant.id)
+        return tenant, company, admin
+
+    tenant = Tenant(code=data.tenant_code, name=data.tenant_name)
+    db.add(tenant)
+    db.flush()
+    company = Company(
+        tenant_id=tenant.id, code=data.company_code, legal_name=data.company_name, nif=data.company_nif or None
+    )
+    admin = User(
+        tenant_id=tenant.id,
+        email=data.admin_email.lower(),
+        full_name=data.admin_name,
+        password_hash=hash_password(data.admin_password),
+        is_tenant_admin=True,
+    )
+    db.add_all([company, admin])
+    db.flush()
+    roles = ensure_system_roles(db, tenant.id)
+    ensure_company_defaults(db, company)
+    db.add(UserCompanyRole(user_id=admin.id, company_id=company.id, role_id=roles["company_admin"].id))
+    audit.record(db, action="bootstrap", entity="tenant", entity_id=tenant.id, tenant_id=tenant.id)
+    db.flush()
+    return tenant, company, admin
