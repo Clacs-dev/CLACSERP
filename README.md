@@ -239,11 +239,14 @@ Nova migração depois de alterar modelos:
 
 ## Deploy no Render
 
-O `render.yaml` define o serviço (com `rootDir: BACKEND`). O arranque corre migrações, depois o seed (idempotente) e depois a API.
+Serviço web com *Root Directory* `BACKEND`, *Build Command* `pip install -r requirements.txt` e *Start Command* `uvicorn app.main:app --host 0.0.0.0 --port $PORT`. **A aplicação corre as migrações no arranque** (`lifespan` → `alembic upgrade head`), por isso o comando de arranque não precisa de as correr.
 
-**SQLite no Render precisa de disco persistente** (plano pago, 1 instância). No plano Free a base de dados é apagada em cada deploy. Para passar a PostgreSQL basta mudar `DATABASE_URL` e instalar `psycopg`: os modelos e as migrações já são compatíveis.
+**Base de dados — usar PostgreSQL em produção.** O SQLite no Render é efémero (é apagado a cada deploy/reinício, salvo com disco persistente pago). Passos:
+1. Ter uma base PostgreSQL no Render (ex.: `clacs_bd`).
+2. Definir a variável `DATABASE_URL` no painel com o *Internal Database URL* do Render — tal como vem (`postgres://…` ou `postgresql://…`); o código aplica automaticamente o driver **psycopg 3** (`postgresql+psycopg`) e activa `pool_pre_ping`.
+3. O driver (`psycopg[binary]`) já está no `requirements.txt`; os modelos (`DecimalType` → `NUMERIC`) e as migrações já são compatíveis. No primeiro arranque as tabelas são criadas pelas migrações.
 
-Variáveis a preencher no painel: `CORS_ORIGINS`, `BOOTSTRAP_COMPANY_NAME`, `BOOTSTRAP_COMPANY_NIF`, `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD`.
+Variáveis a preencher no painel: `DATABASE_URL`, `SECRET_KEY`, `CORS_ORIGINS`, e (para o seed inicial) `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD`.
 
 ## Próximas fases
 2. Inventários (armazéns, movimentos, reservas, valorização) · 3. Compras · 4. Contas Correntes · 5. Tesouraria · 6. Contabilidade · 7. RH.

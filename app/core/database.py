@@ -16,8 +16,13 @@ def make_engine(url: str) -> Engine:
         kwargs["connect_args"] = {"check_same_thread": False}
         if parsed.database and parsed.database != ":memory:":
             Path(parsed.database).parent.mkdir(parents=True, exist_ok=True)
+    elif parsed.drivername.startswith("postgres"):
+        # O Render fornece "postgres://" ou "postgresql://"; forçamos o driver psycopg 3.
+        parsed = parsed.set(drivername="postgresql+psycopg")
+        kwargs["pool_pre_ping"] = True   # reabre ligações cortadas pelo servidor/Render
+        kwargs["pool_recycle"] = 300
 
-    engine = create_engine(url, **kwargs)
+    engine = create_engine(parsed, **kwargs)
 
     if is_sqlite:
 
