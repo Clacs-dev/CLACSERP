@@ -8,7 +8,7 @@ from sqlalchemy import text
 from app.api.v1 import api_router
 from app.core.config import get_settings
 from app.core.context import correlation_id_var
-from app.core.database import SessionLocal
+from app.core.database import SessionLocal, upgrade_database
 from app.core.errors import error_response, register_error_handlers
 from app.core.idempotency import idempotency_middleware
 from app.services.bootstrap import sync_permissions
@@ -18,6 +18,8 @@ settings = get_settings()
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    # Garante o esquema (migrações) antes de tocar nas tabelas — o arranque no Render não as corre.
+    upgrade_database()
     # O catálogo de permissões acompanha sempre o código.
     with SessionLocal() as db:
         sync_permissions(db)

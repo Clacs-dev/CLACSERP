@@ -36,6 +36,19 @@ engine = make_engine(get_settings().database_url)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
+def upgrade_database() -> None:
+    """Aplica as migrações Alembic até à última (`head`) na base configurada.
+
+    Corre no arranque da aplicação para garantir que o esquema existe — útil em
+    ambientes (ex.: Render) onde o comando de arranque não corre as migrações.
+    """
+    from alembic import command
+    from alembic.config import Config
+
+    ini_path = Path(__file__).resolve().parents[2] / "alembic.ini"
+    command.upgrade(Config(str(ini_path)), "head")
+
+
 def get_db() -> Iterator[Session]:
     db = SessionLocal()
     try:
