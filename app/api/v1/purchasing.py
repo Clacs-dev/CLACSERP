@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import CompanyContext, require_permission
-from app.models import GoodsReceipt, PurchaseInvoice, PurchaseOrder, Requisition, Supplier
+from app.models import GoodsReceipt, PurchaseInvoice, PurchaseOrder, PurchaseReturn, Requisition, Supplier
 from app.schemas.common import Page
 from app.schemas.purchasing import (
     DecisionIn,
@@ -17,6 +17,8 @@ from app.schemas.purchasing import (
     ReceiptOut,
     RequisitionIn,
     RequisitionOut,
+    ReturnIn,
+    ReturnOut,
     SupplierIn,
     SupplierOut,
 )
@@ -31,6 +33,7 @@ REQW = require_permission("purchasing.requisitions.write")
 ORD = require_permission("purchasing.orders.write")
 RCP = require_permission("purchasing.receipts.write")
 INV = require_permission("purchasing.invoices.write")
+RET = require_permission("purchasing.returns.write")
 
 
 def _commit(db: Session, obj):
@@ -252,3 +255,49 @@ def validate_invoice(iid: str, ctx: CompanyContext = Depends(INV), db: Session =
 @router.post("/invoices/{iid}/cancel", response_model=InvoiceOut)
 def cancel_invoice(iid: str, data: ReasonIn, ctx: CompanyContext = Depends(INV), db: Session = Depends(get_db)):
     return _commit(db, svc.cancel_invoice(db, ctx, _invoice(db, ctx, iid), data.reason))
+
+
+# ---------------------------------------------------------------------------
+# Devoluções a fornecedor
+# ---------------------------------------------------------------------------
+def _return(db, ctx, rid) -> PurchaseReturn:
+    return get_in_company(db, PurchaseReturn, rid, ctx.company.id, "Devolução")
+
+
+@router.get("/returns", response_model=Page[ReturnOut])
+def list_returns(
+    supplier_id: str | None = None,
+    status_: str | None = Query(None, alias="status"),
+    page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
+    ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
+):
+    query = select(PurchaseReturn).where(PurchaseReturn.company_id == ctx.company.id)
+    if supplier_id:
+        query = query.where(PurchaseReturn.supplier_id == supplier_id)
+    if status_:
+        query = query.where(PurchaseReturn.status == status_)
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = db.scalars(query.order_by(PurchaseReturn.created_at.desc()).offset((page - 1) * size).limit(size)).all()
+    return Page(items=rows, total=total, page=page, size=size)
+
+
+@router.post("/returns", response_model=ReturnOut, status_code=status.HTTP_201_CREATED,
+             summary="Registar devolução a fornecedor (rascunho)")
+def create_return(data: ReturnIn, ctx: CompanyContext = Depends(RET), db: Session = Depends(get_db)):
+    return _commit(db, svc.create_return(db, ctx, data))
+
+
+@router.get("/returns/{rid}", response_model=ReturnOut)
+def get_return(rid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return _return(db, ctx, rid)
+
+
+@router.post("/returns/{rid}/confirm", response_model=ReturnOut,
+             summary="Confirmar devolução (sai do stock e reduz a dívida ao fornecedor)")
+def confirm_return(rid: str, ctx: CompanyContext = Depends(RET), db: Session = Depends(get_db)):
+    return _commit(db, svc.confirm_return(db, ctx, _return(db, ctx, rid)))
+
+
+@router.post("/returns/{rid}/cancel", response_model=ReturnOut)
+def cancel_return(rid: str, data: ReasonIn, ctx: CompanyContext = Depends(RET), db: Session = Depends(get_db)):
+    return _commit(db, svc.cancel_return(db, ctx, _return(db, ctx, rid), data.reason))

@@ -23,7 +23,7 @@ from app.services.series import allocate_number, ensure_series
 
 CENT = Decimal("0.01")
 ZERO = Decimal(0)
-CC_EVENTS = {"SalesInvoiceIssued", "SalesCreditNoteIssued", "PurchaseInvoiceValidated"}
+CC_EVENTS = {"SalesInvoiceIssued", "SalesCreditNoteIssued", "PurchaseInvoiceValidated", "PurchaseReturnConfirmed"}
 
 
 def money(value: Decimal) -> Decimal:
@@ -47,12 +47,17 @@ def apply_event(db: Session, ctx: CompanyContext, event: DomainEvent) -> bool:
     if event.event_type not in CC_EVENTS or event.processed_at is not None:
         return False
     p = event.payload or {}
-    if event.event_type == "PurchaseInvoiceValidated":
+    if event.event_type in ("PurchaseInvoiceValidated", "PurchaseReturnConfirmed"):
         kind, party_type, party_id = "payable", "supplier", p.get("supplier_id")
         party = db.get(Supplier, party_id)
         party_name = party.legal_name if party else None
-        doc_type, issue = "VFT", _as_date(p.get("invoice_date"))
-        amount = money(Decimal(p.get("total", "0")))
+        # A devolução a fornecedor reduz o que lhe devemos: documento em aberto com sinal negativo.
+        if event.event_type == "PurchaseReturnConfirmed":
+            doc_type, issue = "VDV", _as_date(p.get("return_date"))
+            amount = money(Decimal(p.get("total", "0")) * Decimal(-1))
+        else:
+            doc_type, issue = "VFT", _as_date(p.get("invoice_date"))
+            amount = money(Decimal(p.get("total", "0")))
     else:
         kind, party_type, party_id = "receivable", "customer", p.get("customer_id")
         party = db.get(Customer, party_id)

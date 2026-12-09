@@ -463,6 +463,29 @@ def stock_in(db: Session, ctx: CompanyContext, warehouse_id: str, lines: list[tu
     return mov
 
 
+def stock_out(db: Session, ctx: CompanyContext, warehouse_id: str, lines: list[tuple[str, Decimal]],
+              *, source_type: str, source_document_id: str, source_ref: str | None) -> StockMovement:
+    """Dá saída de stock (saída confirmada ao custo médio). `lines`: (item_id, quantidade). Bloqueia negativo.
+    Devolve o movimento, cujas linhas levam o custo médio usado (para valorizar a saída)."""
+    mov = StockMovement(
+        tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, movement_type="out", status="confirmed",
+        warehouse_id=warehouse_id, movement_date=today(), source_type=source_type,
+        source_document_id=source_document_id, source_ref=source_ref, confirmed_at=utcnow(),
+        confirmed_by=ctx.user.id, created_by=ctx.user.id,
+    )
+    for item_id, qty in lines:
+        item = db.get(Item, item_id)
+        bal = _balance(db, ctx, warehouse_id, item_id)
+        used = _apply(bal, -1, qty, bal.avg_cost, item.code if item else item_id)
+        mov.lines.append(StockMovementLine(item_id=item_id, direction=-1, quantity=qty, unit_cost=used))
+    allocated = allocate_number(
+        db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "MOV", mov.movement_date.year), ctx.company.id
+    )
+    mov.number, mov.doc_number = allocated.number, allocated.formatted
+    db.add(mov)
+    return mov
+
+
 # ---------------------------------------------------------------------------
 # Inventário físico (contagens)
 # ---------------------------------------------------------------------------

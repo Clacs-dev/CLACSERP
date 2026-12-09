@@ -32,11 +32,12 @@ from app.services.series import allocate_number, ensure_series
 CENT = Decimal("0.01")
 ZERO = Decimal(0)
 CC_EVENTS = ("SalesInvoiceIssued", "SalesCreditNoteIssued", "PurchaseInvoiceValidated",
-             "CustomerReceiptConfirmed", "SupplierPaymentExecuted")
+             "PurchaseReturnConfirmed", "CustomerReceiptConfirmed", "SupplierPaymentExecuted")
 
 
 def _event_date(p: dict) -> date:
-    return date.fromisoformat((p.get("issue_date") or p.get("invoice_date") or p.get("date"))[:10])
+    raw = p.get("issue_date") or p.get("invoice_date") or p.get("return_date") or p.get("date")
+    return date.fromisoformat(raw[:10]) if raw else today()
 
 
 def money(value) -> Decimal:
@@ -146,6 +147,12 @@ def _auto_entry(db: Session, ctx: CompanyContext, event: DomainEvent, m: Account
         legs = [(m.purchases_account_id, base, ZERO), (m.vat_recoverable_account_id, tax, ZERO),
                 (m.suppliers_account_id, ZERO, total)]
         desc = f"Factura de fornecedor {ref}"
+    elif event.event_type == "PurchaseReturnConfirmed":
+        # Reverso da factura de compra: debita o fornecedor, credita compras e IVA dedutível.
+        journal_id = m.purchases_journal_id
+        legs = [(m.suppliers_account_id, total, ZERO), (m.purchases_account_id, ZERO, base),
+                (m.vat_recoverable_account_id, ZERO, tax)]
+        desc = f"Devolução a fornecedor {ref}"
     elif event.event_type == "SalesCreditNoteIssued":
         journal_id = m.sales_journal_id
         legs = [(m.sales_account_id, base, ZERO), (m.vat_payable_account_id, tax, ZERO),

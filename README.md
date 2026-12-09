@@ -91,9 +91,13 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 - **Fornecedor inactivo** não recebe encomendas novas.
 - **Factura duplicada** (mesmo fornecedor + número) é bloqueada.
 - **Validar a factura** gera o evento `PurchaseInvoiceValidated` (outbox), que as Contas Correntes (Fase 4) vão consumir para criar a obrigação de pagamento.
-- Totais calculados no servidor; numeração por série `REQ`, `ECF`, `VGR`, `VFT`.
+- Totais calculados no servidor; numeração por série `REQ`, `ECF`, `VGR`, `VFT`, `VDV`.
 
-**Ainda não incluído (Fase 3b):** cotações/RFQ e comparação de propostas, devoluções a fornecedores, avaliação de fornecedores e dados bancários/contactos do fornecedor.
+**Devoluções a fornecedor:** `GET/POST /purchasing/returns`, `.../confirm`, `.../cancel`. Confirmar a devolução **dá saída do stock** (ao custo médio, bloqueando se não houver existências) e emite `PurchaseReturnConfirmed`, que: nas Contas Correntes cria um documento em aberto **negativo** (reduz o que se deve ao fornecedor) e na Contabilidade lança o **reverso da compra** (debita Fornecedores, credita Compras e IVA dedutível).
+
+**Devoluções de cliente:** são tratadas pela **nota de crédito de venda** (`NC`) do módulo de Vendas — repõe o stock e reduz a conta a receber via `SalesCreditNoteIssued`.
+
+**Ainda não incluído (Fase 3b):** cotações/RFQ e comparação de propostas, avaliação de fornecedores e dados bancários/contactos do fornecedor.
 
 ### Fase 4 — Contas Correntes
 

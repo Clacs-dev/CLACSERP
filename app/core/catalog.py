@@ -42,6 +42,7 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     "purchasing.orders.write": ("purchasing", "Criar e emitir encomendas a fornecedores"),
     "purchasing.receipts.write": ("purchasing", "Registar e confirmar recepções"),
     "purchasing.invoices.write": ("purchasing", "Registar e validar facturas de fornecedores"),
+    "purchasing.returns.write": ("purchasing", "Registar e confirmar devoluções a fornecedores"),
     # --- Contas Correntes (Fase 4)
     "accounts.read": ("accounts", "Consultar contas correntes, documentos em aberto e extractos"),
     "accounts.receipts.write": ("accounts", "Registar recebimentos de clientes e alocá-los"),
@@ -118,6 +119,7 @@ SYSTEM_ROLES: dict[str, tuple[str, list[str]]] = {
             "purchasing.orders.write",
             "purchasing.receipts.write",
             "purchasing.invoices.write",
+            "purchasing.returns.write",
         ],
     ),
     "finance": (
@@ -171,6 +173,7 @@ DOCUMENT_TYPES: dict[str, str] = {
     "ECF": "Encomenda a fornecedor",
     "VGR": "Recepção de mercadoria",
     "VFT": "Factura de fornecedor",
+    "VDV": "Devolução a fornecedor",
     "MOV": "Movimento de stock",
     "TRF": "Transferência de stock",
 }

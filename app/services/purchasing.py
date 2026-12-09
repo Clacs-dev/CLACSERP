@@ -20,6 +20,8 @@ from app.models import (
     PurchaseInvoiceLine,
     PurchaseOrder,
     PurchaseOrderLine,
+    PurchaseReturn,
+    PurchaseReturnLine,
     Requisition,
     RequisitionLine,
     Supplier,
@@ -418,3 +420,85 @@ def _supplier_terms(db: Session, supplier_id: str) -> int:
 def _add_days(d, days: int):
     from datetime import timedelta
     return d + timedelta(days=days)
+
+
+# ---------------------------------------------------------------------------
+# Devoluções a fornecedor (Fase 3b)
+# ---------------------------------------------------------------------------
+def _return_warehouse(db: Session, ctx: CompanyContext, warehouse_id: str | None):
+    if warehouse_id:
+        return inventory._active_warehouse(db, ctx, warehouse_id)
+    return inventory.default_warehouse(db, ctx.company.id)
+
+
+def create_return(db: Session, ctx: CompanyContext, data) -> PurchaseReturn:
+    supplier = _active_supplier(db, ctx, data.supplier_id)
+    warehouse = _return_warehouse(db, ctx, getattr(data, "warehouse_id", None))
+    invoice = None
+    if data.invoice_id:
+        invoice = get_in_company(db, PurchaseInvoice, data.invoice_id, ctx.company.id, "Factura de compra", "invoice_id")
+        if invoice.supplier_id != supplier.id:
+            raise AppError("purchasing.return_supplier", "A factura é de outro fornecedor.", 422, "invoice_id")
+    if not data.lines:
+        raise AppError("purchasing.no_lines", "A devolução tem de ter pelo menos uma linha.", 422, "lines")
+    ret = PurchaseReturn(
+        tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, status="draft", supplier_id=supplier.id,
+        warehouse_id=warehouse.id, invoice_id=invoice.id if invoice else None,
+        return_date=data.return_date or today(), currency=data.currency or supplier.currency,
+        reason=data.reason, created_by=ctx.user.id,
+    )
+    for i, ln in enumerate(data.lines):
+        item = _validate_item(db, ctx, ln.item_id, f"lines.{i}.item_id")
+        if ln.quantity <= 0:
+            raise AppError("purchasing.bad_quantity", f"{item.code}: quantidade inválida.", 422, f"lines.{i}.quantity")
+        tax = get_in_company(db, TaxCode, ln.tax_code_id or item.tax_code_id, ctx.company.id, "Imposto", f"lines.{i}.tax_code_id")
+        base = money(ln.quantity * ln.unit_price)
+        tax_amount = money(base * tax.rate / Decimal(100))
+        ret.lines.append(PurchaseReturnLine(
+            item_id=item.id, item_code=item.code, description=ln.description or item.description,
+            quantity=ln.quantity, unit_price=ln.unit_price, tax_code_id=tax.id, tax_rate=tax.rate,
+            base_amount=base, tax_amount=tax_amount, line_total=base + tax_amount,
+        ))
+    ret.tax_base = money(sum((l.base_amount for l in ret.lines), ZERO))
+    ret.tax_total = money(sum((l.tax_amount for l in ret.lines), ZERO))
+    ret.total = ret.tax_base + ret.tax_total
+    db.add(ret)
+    db.flush()
+    _log(db, ctx, "create", "purchase_return", ret.id, {"supplier_id": supplier.id, "lines": len(ret.lines)})
+    return ret
+
+
+def confirm_return(db: Session, ctx: CompanyContext, ret: PurchaseReturn) -> PurchaseReturn:
+    if ret.status == "confirmed":
+        return ret
+    if ret.status != "draft":
+        raise AppError("purchasing.return_state", "Só se confirma uma devolução em rascunho.", 409)
+    # saída de stock (bloqueia se não houver existências suficientes)
+    movement = inventory.stock_out(
+        db, ctx, ret.warehouse_id, [(l.item_id, l.quantity) for l in ret.lines],
+        source_type="purchase_return", source_document_id=ret.id, source_ref=ret.doc_number or "Devolução a fornecedor",
+    )
+    db.flush()
+    ret.stock_movement_id = movement.id
+    allocated = allocate_number(db, _series(db, ctx, "VDV", ret.return_date.year), ctx.company.id)
+    ret.number, ret.doc_number = allocated.number, allocated.formatted
+    ret.status, ret.confirmed_at, ret.confirmed_by = "confirmed", utcnow(), ctx.user.id
+    # evento para Contas Correntes e Contabilidade: reduz o que se deve ao fornecedor
+    ev = events.emit(db, ctx.company, "PurchaseReturnConfirmed", "purchase_return", ret.id, {
+        "supplier_id": ret.supplier_id, "doc_number": ret.doc_number, "invoice_id": ret.invoice_id,
+        "return_date": ret.return_date.isoformat(), "currency": ret.currency,
+        "total": str(ret.total), "tax_base": str(ret.tax_base), "tax_total": str(ret.tax_total),
+    })
+    accounts.apply_event(db, ctx, ev)
+    _log(db, ctx, "confirm", "purchase_return", ret.id, {"doc_number": ret.doc_number, "total": str(ret.total)})
+    return ret
+
+
+def cancel_return(db: Session, ctx: CompanyContext, ret: PurchaseReturn, reason: str | None) -> PurchaseReturn:
+    if ret.status == "cancelled":
+        return ret
+    if ret.status != "draft":
+        raise AppError("purchasing.return_state", "Só se anula uma devolução em rascunho.", 409)
+    ret.status = "cancelled"
+    _log(db, ctx, "cancel", "purchase_return", ret.id, None, reason)
+    return ret

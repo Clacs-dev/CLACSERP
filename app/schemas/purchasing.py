@@ -237,3 +237,53 @@ class ReasonIn(BaseModel):
 class DecisionIn(BaseModel):
     decision: Literal["approved", "rejected"]
     reason: str | None = Field(default=None, max_length=300)
+
+
+# ---------- Devoluções a fornecedor ----------
+class ReturnLineIn(BaseModel):
+    item_id: str
+    description: str | None = Field(default=None, max_length=200)
+    quantity: Qty
+    unit_price: Price
+    tax_code_id: str | None = None
+
+
+class ReturnIn(BaseModel):
+    supplier_id: str
+    warehouse_id: str | None = None
+    invoice_id: str | None = None
+    return_date: date | None = None
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    reason: str | None = Field(default=None, max_length=300)
+    lines: list[ReturnLineIn] = Field(min_length=1)
+
+
+class ReturnLineOut(ORMModel):
+    id: str
+    item_id: str
+    item_code: str
+    description: str
+    quantity: Decimal
+    unit_price: Decimal
+    tax_rate: Decimal
+    base_amount: Decimal
+    tax_amount: Decimal
+    line_total: Decimal
+
+
+class ReturnOut(ORMModel):
+    id: str
+    number: int | None
+    doc_number: str | None
+    status: str
+    supplier_id: str
+    warehouse_id: str
+    invoice_id: str | None
+    return_date: date
+    currency: str
+    tax_base: Decimal
+    tax_total: Decimal
+    total: Decimal
+    reason: str | None
+    stock_movement_id: str | None
+    lines: list[ReturnLineOut]
