@@ -139,3 +139,37 @@ class TrialBalanceRow(BaseModel):
 
 class ReasonIn(BaseModel):
     reason: str | None = Field(default=None, max_length=300)
+
+
+# ---------- Demonstrações financeiras ----------
+class StatementLine(BaseModel):
+    account_code: str
+    account_name: str | None
+    amount: Decimal
+
+
+class IncomeStatementOut(BaseModel):
+    revenues: list[StatementLine]
+    expenses: list[StatementLine]
+    total_revenues: Decimal
+    total_expenses: Decimal
+    net_result: Decimal
+
+
+class BalanceSheetOut(BaseModel):
+    assets: list[StatementLine]
+    liabilities: list[StatementLine]
+    equity: list[StatementLine]
+    total_assets: Decimal
+    total_liabilities: Decimal
+    total_equity: Decimal
+    result_for_period: Decimal
+    total_liabilities_equity: Decimal
+    balanced: bool
+
+
+class FinancialStatementsOut(BaseModel):
+    date_from: date | None
+    date_to: date
+    income_statement: IncomeStatementOut
+    balance_sheet: BalanceSheetOut

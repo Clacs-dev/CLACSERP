@@ -14,6 +14,7 @@ from app.schemas.accounting import (
     AccountOut,
     EntryIn,
     EntryOut,
+    FinancialStatementsOut,
     JournalIn,
     JournalOut,
     MappingIn,
@@ -196,3 +197,12 @@ def trial_balance(
     ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
 ):
     return svc.trial_balance(db, ctx, date_from, date_to)
+
+
+@router.get("/financial-statements", response_model=FinancialStatementsOut,
+            summary="Demonstração de Resultados (no período) e Balanço (acumulado até à data)")
+def financial_statements(
+    date_from: date | None = None, date_to: date | None = None,
+    ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
+):
+    return svc.financial_statements(db, ctx, date_from, date_to)

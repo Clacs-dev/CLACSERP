@@ -246,3 +246,77 @@ def trial_balance(db: Session, ctx: CompanyContext, date_from: date | None, date
             for aid, v in acc.items()]
     rows.sort(key=lambda r: r["account_code"] or "")
     return rows
+
+
+# ---------------------------------------------------------------------------
+# Demonstrações financeiras (Balanço e Demonstração de Resultados)
+# ---------------------------------------------------------------------------
+def _aggregate(db: Session, ctx: CompanyContext, date_from: date | None, date_to: date | None) -> dict:
+    """Soma débitos/créditos por conta (lançamentos efectuados) no intervalo dado."""
+    query = select(JournalEntryLine, JournalEntry).join(
+        JournalEntry, JournalEntryLine.entry_id == JournalEntry.id).where(
+        JournalEntry.company_id == ctx.company.id, JournalEntry.status == "posted")
+    if date_from:
+        query = query.where(JournalEntry.entry_date >= date_from)
+    if date_to:
+        query = query.where(JournalEntry.entry_date <= date_to)
+    acc: dict[str, dict] = {}
+    for line, _ in db.execute(query).all():
+        a = acc.setdefault(line.account_id, {"debit": ZERO, "credit": ZERO})
+        a["debit"] += line.debit
+        a["credit"] += line.credit
+    return acc
+
+
+def _meta(db: Session, ctx: CompanyContext) -> dict:
+    rows = db.execute(select(Account.id, Account.code, Account.name, Account.nature).where(
+        Account.company_id == ctx.company.id)).all()
+    return {r[0]: {"code": r[1], "name": r[2], "nature": r[3]} for r in rows}
+
+
+def _section(agg: dict, meta: dict, natures: tuple[str, ...], credit_positive: bool) -> tuple[list[dict], Decimal]:
+    lines, total = [], ZERO
+    for aid, v in agg.items():
+        info = meta.get(aid)
+        if not info or info["nature"] not in natures:
+            continue
+        amount = (v["credit"] - v["debit"]) if credit_positive else (v["debit"] - v["credit"])
+        if amount == 0:
+            continue
+        lines.append({"account_code": info["code"], "account_name": info["name"], "amount": amount})
+        total += amount
+    lines.sort(key=lambda r: r["account_code"] or "")
+    return lines, money(total)
+
+
+def financial_statements(db: Session, ctx: CompanyContext, date_from: date | None, date_to: date | None) -> dict:
+    """Demonstração de Resultados (no período) e Balanço (acumulado até `date_to`)."""
+    meta = _meta(db, ctx)
+    period = _aggregate(db, ctx, date_from, date_to)
+    cumulative = _aggregate(db, ctx, None, date_to)
+
+    revenues, total_rev = _section(period, meta, ("income",), credit_positive=True)
+    expenses, total_exp = _section(period, meta, ("expense",), credit_positive=False)
+    net_result = money(total_rev - total_exp)
+
+    assets, total_assets = _section(cumulative, meta, ("asset",), credit_positive=False)
+    liabilities, total_liab = _section(cumulative, meta, ("liability",), credit_positive=True)
+    equity, total_equity = _section(cumulative, meta, ("equity",), credit_positive=True)
+    _, cum_rev = _section(cumulative, meta, ("income",), credit_positive=True)
+    _, cum_exp = _section(cumulative, meta, ("expense",), credit_positive=False)
+    result_cumulative = money(cum_rev - cum_exp)  # resultado do exercício, vai ao capital próprio
+    total_liab_equity = money(total_liab + total_equity + result_cumulative)
+
+    return {
+        "date_from": date_from, "date_to": date_to or today(),
+        "income_statement": {
+            "revenues": revenues, "expenses": expenses,
+            "total_revenues": total_rev, "total_expenses": total_exp, "net_result": net_result,
+        },
+        "balance_sheet": {
+            "assets": assets, "liabilities": liabilities, "equity": equity,
+            "total_assets": total_assets, "total_liabilities": total_liab, "total_equity": total_equity,
+            "result_for_period": result_cumulative, "total_liabilities_equity": total_liab_equity,
+            "balanced": total_assets == total_liab_equity,
+        },
+    }

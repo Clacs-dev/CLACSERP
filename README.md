@@ -152,14 +152,15 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 | Mapeamento de contas | `GET/PUT /accounting/mapping` |
 | Lançamentos | `GET/POST /accounting/entries`, `POST .../post`, `.../cancel` |
 | Automático | `POST /accounting/sync` |
-| Relatórios | `GET /accounting/trial-balance` |
+| Relatórios | `GET /accounting/trial-balance`, `GET /accounting/financial-statements` |
 
 **Como funciona:**
 - **Partida dobrada:** cada lançamento tem de ter débitos = créditos, contas de movimento activas e período **aberto**; só os lançamentos *efectuados* (posted) entram no balancete.
 - Cada empresa nasce com um **plano de contas, diários, período do ano e mapeamento** por defeito (seed), para o módulo funcionar logo — a rever pelo contabilista.
-- **`POST /accounting/sync`** lança automaticamente as facturas ainda não contabilizadas, pelo mapeamento: factura de venda → Dr Clientes / Cr Vendas / Cr IVA a pagar; nota de crédito → o inverso; factura de fornecedor → Dr Compras / Dr IVA a recuperar / Cr Fornecedores. É um consumidor independente do outbox (marca os eventos já lançados), por isso é idempotente.
+- **`POST /accounting/sync`** lança automaticamente as facturas ainda não contabilizadas, pelo mapeamento: factura de venda → Dr Clientes / Cr Vendas / Cr IVA a pagar; nota de crédito → o inverso; factura de fornecedor → Dr Compras / Dr IVA a recuperar / Cr Fornecedores; devolução a fornecedor → o inverso da compra; recebimentos/pagamentos → caixa/banco ↔ cliente/fornecedor. É um consumidor independente do outbox (marca os eventos já lançados), por isso é idempotente.
+- **`GET /accounting/financial-statements`** devolve a **Demonstração de Resultados** (proveitos − custos do período → resultado líquido) e o **Balanço** (activo, passivo, capital próprio e resultado do exercício acumulado até à data), a partir das naturezas das contas; inclui `balanced` (activo = passivo + capital + resultado). Aceita `date_from`/`date_to`.
 
-**Ainda não incluído (Fase 6b):** imobilizado e depreciações, demonstrações financeiras (balanço, DR), mapas fiscais/declarativos, razão e extracto detalhado por conta, e dimensões analíticas além do centro de custo.
+**Ainda não incluído (Fase 6b):** imobilizado e depreciações, mapas fiscais/declarativos, razão e extracto detalhado por conta, e dimensões analíticas além do centro de custo.
 
 ### Fase 7 — Recursos Humanos (módulo de evolução)
 
