@@ -11,7 +11,7 @@ from app.core.context import correlation_id_var
 from app.core.database import SessionLocal, upgrade_database
 from app.core.errors import error_response, register_error_handlers
 from app.core.idempotency import idempotency_middleware
-from app.services.bootstrap import sync_permissions
+from app.services.bootstrap import ensure_bootstrap, sync_permissions
 
 settings = get_settings()
 
@@ -20,9 +20,10 @@ settings = get_settings()
 async def lifespan(_: FastAPI):
     # Garante o esquema (migrações) antes de tocar nas tabelas — o arranque no Render não as corre.
     upgrade_database()
-    # O catálogo de permissões acompanha sempre o código.
+    # O catálogo de permissões acompanha sempre o código; cria o admin inicial se ainda não existir.
     with SessionLocal() as db:
         sync_permissions(db)
+        ensure_bootstrap(db)
         db.commit()
     yield
 

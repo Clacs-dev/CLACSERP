@@ -169,3 +169,35 @@ def bootstrap_tenant(db: Session, data: BootstrapInput) -> tuple[Tenant, Company
     audit.record(db, action="bootstrap", entity="tenant", entity_id=tenant.id, tenant_id=tenant.id)
     db.flush()
     return tenant, company, admin
+
+
+def ensure_bootstrap(db: Session) -> bool:
+    """Cria a 1ª organização/empresa/administrador a partir das variáveis BOOTSTRAP_* se ainda não existir.
+
+    Idempotente e silenciosa: se a organização já existir, ou se faltarem as credenciais de admin,
+    não faz nada. Pensada para correr no arranque (ex.: Render), além do `scripts/seed.py`.
+    Devolve True se criou a organização.
+    """
+    import os
+
+    tenant_code = os.getenv("BOOTSTRAP_TENANT_CODE", "CLACS")
+    if db.scalar(select(Tenant.id).where(Tenant.code == tenant_code)):
+        return False
+    email = os.getenv("BOOTSTRAP_ADMIN_EMAIL")
+    password = os.getenv("BOOTSTRAP_ADMIN_PASSWORD")
+    if not email or not password or len(password) < 8:
+        return False  # sem credenciais válidas: não cria (não bloqueia o arranque)
+    bootstrap_tenant(
+        db,
+        BootstrapInput(
+            tenant_code=tenant_code,
+            tenant_name=os.getenv("BOOTSTRAP_TENANT_NAME", "CLACS Tecnologia"),
+            company_code=os.getenv("BOOTSTRAP_COMPANY_CODE", "CLACS"),
+            company_name=os.getenv("BOOTSTRAP_COMPANY_NAME", "CLACS Tecnologia, Lda"),
+            company_nif=os.getenv("BOOTSTRAP_COMPANY_NIF"),
+            admin_email=email,
+            admin_password=password,
+            admin_name=os.getenv("BOOTSTRAP_ADMIN_NAME", "Administrador"),
+        ),
+    )
+    return True
