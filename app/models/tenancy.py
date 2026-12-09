@@ -40,4 +40,8 @@ class Company(IdMixin, TimestampMixin, TenantMixin, Base):
     max_discount_pct: Mapped[Decimal] = mapped_column(
         DecimalType(7, 4), default=Decimal(10), server_default="10", nullable=False
     )
+    # Pagamentos a fornecedor acima deste valor exigem aprovação de outra pessoa (§12.2). 0 = sem aprovação.
+    payment_approval_limit: Mapped[Decimal] = mapped_column(
+        DecimalType(18, 2), default=Decimal(0), server_default="0", nullable=False
+    )
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)

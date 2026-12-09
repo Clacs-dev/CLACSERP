@@ -111,35 +111,77 @@ def create_settlement(db: Session, ctx: CompanyContext, kind: str, data) -> Sett
     party_type, party_name, status = _party(db, ctx, kind, data.party_id)
     if status != "active":
         raise AppError("accounts.party_inactive", "O parceiro não está activo.", 422, "party_id")
+    # Pagamento a fornecedor acima do limite da empresa fica pendente de aprovação (§12.2).
+    limit = ctx.company.payment_approval_limit or ZERO
+    need_approval = kind == "payment" and limit > 0 and money(data.amount) > limit
     settlement = Settlement(
         tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, kind=kind, party_type=party_type,
         party_id=data.party_id, party_name=party_name, settlement_date=data.settlement_date or today(),
         method=data.method, reference=data.reference, currency=data.currency or ctx.company.base_currency,
-        amount=money(data.amount), allocated_amount=ZERO, status="confirmed", notes=data.notes, created_by=ctx.user.id,
+        amount=money(data.amount), allocated_amount=ZERO,
+        status="pending_approval" if need_approval else "confirmed",
+        treasury_account_id=getattr(data, "account_id", None), submitted_by=ctx.user.id,
+        notes=data.notes, created_by=ctx.user.id,
     )
     db.add(settlement)
     db.flush()
-    _apply(db, ctx, settlement, data.allocations or [])
+    # Valida sempre as alocações; só as aplica aos documentos se não ficar pendente de aprovação.
+    _apply(db, ctx, settlement, data.allocations or [], apply=not need_approval)
+    if need_approval:
+        _log(db, ctx, "submit", "settlement", settlement.id, {"amount": str(settlement.amount)})
+        return settlement
+    _finalize_settlement(db, ctx, settlement)
+    _log(db, ctx, "create", "settlement", settlement.id,
+         {"kind": kind, "amount": str(settlement.amount), "doc_number": settlement.doc_number})
+    return settlement
+
+
+def _finalize_settlement(db: Session, ctx: CompanyContext, settlement: Settlement) -> None:
+    """Numera a liquidação, move o dinheiro (se houver conta) e emite o evento para a Contabilidade."""
     allocated = allocate_number(
-        db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "RC" if kind == "receipt" else "PG",
-                          settlement.settlement_date.year), ctx.company.id
-    )
+        db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "RC" if settlement.kind == "receipt" else "PG",
+                          settlement.settlement_date.year), ctx.company.id)
     settlement.number, settlement.doc_number = allocated.number, allocated.formatted
-    # Tesouraria: se for indicada uma conta, o dinheiro entra/sai de facto (movimento confirmado).
     account_type = None
-    if getattr(data, "account_id", None):
-        treasury.post_settlement(db, ctx, data.account_id, kind, settlement.amount, settlement.party_name,
-                                 settlement.id, settlement.reference or settlement.doc_number)
-        acc = db.get(TreasuryAccount, data.account_id)
+    if settlement.treasury_account_id:
+        treasury.post_settlement(db, ctx, settlement.treasury_account_id, settlement.kind, settlement.amount,
+                                 settlement.party_name, settlement.id, settlement.reference or settlement.doc_number)
+        acc = db.get(TreasuryAccount, settlement.treasury_account_id)
         account_type = acc.account_type if acc else None
-    # Evento para a Contabilidade lançar o recebimento/pagamento.
-    events.emit(db, ctx.company, "CustomerReceiptConfirmed" if kind == "receipt" else "SupplierPaymentExecuted",
+    events.emit(db, ctx.company, "CustomerReceiptConfirmed" if settlement.kind == "receipt" else "SupplierPaymentExecuted",
                 "settlement", settlement.id, {
                     "party_id": settlement.party_id, "party_type": settlement.party_type,
                     "amount": str(settlement.amount), "date": settlement.settlement_date.isoformat(),
                     "account_type": account_type, "doc_number": settlement.doc_number})
-    _log(db, ctx, "create", "settlement", settlement.id,
-         {"kind": kind, "amount": str(settlement.amount), "doc_number": settlement.doc_number})
+
+
+def approve_payment(db: Session, ctx: CompanyContext, settlement: Settlement) -> Settlement:
+    """Aprova e executa um pagamento pendente. Quem submeteu não pode ser quem aprova (§12.2)."""
+    if settlement.status == "confirmed":
+        return settlement
+    if settlement.status != "pending_approval":
+        raise AppError("accounts.settlement_state", "Esta liquidação não está pendente de aprovação.", 409)
+    if settlement.submitted_by and settlement.submitted_by == ctx.user.id:
+        raise AppError("accounts.segregation", "Quem regista o pagamento não o pode aprovar.", 409)
+    # Aplica agora as alocações registadas (revalidando o saldo em aberto).
+    total = ZERO
+    want_kind = "payable"
+    for alloc in settlement.allocations:
+        item = db.get(OpenItem, alloc.open_item_id)
+        if item is None or item.kind != want_kind:
+            raise AppError("accounts.wrong_kind", "Documento incompatível.", 422)
+        balance = item.original_amount - item.settled_amount
+        if alloc.amount > balance:
+            raise AppError("accounts.over_allocation",
+                           f"Alocação {alloc.amount} excede o saldo {balance} do documento {item.source_doc_number}.", 409)
+        item.settled_amount += alloc.amount
+        item.status = "settled" if item.settled_amount >= item.original_amount else "partially_settled"
+        alloc.allocated_at = utcnow()
+        total += alloc.amount
+    settlement.allocated_amount = total
+    _finalize_settlement(db, ctx, settlement)
+    settlement.status, settlement.approved_by, settlement.approved_at = "confirmed", ctx.user.id, utcnow()
+    _log(db, ctx, "approve", "settlement", settlement.id, {"doc_number": settlement.doc_number})
     return settlement
 
 
@@ -151,7 +193,9 @@ def allocate(db: Session, ctx: CompanyContext, settlement: Settlement, allocatio
     return settlement
 
 
-def _apply(db: Session, ctx: CompanyContext, settlement: Settlement, allocations) -> None:
+def _apply(db: Session, ctx: CompanyContext, settlement: Settlement, allocations, apply: bool = True) -> None:
+    """Valida as alocações. Se apply=False (pagamento pendente de aprovação), regista-as sem
+    tocar nos documentos em aberto nem no valor alocado — isso só acontece na aprovação."""
     want_kind = "receivable" if settlement.kind == "receipt" else "payable"
     remaining = settlement.amount - settlement.allocated_amount
     total = ZERO
@@ -168,11 +212,14 @@ def _apply(db: Session, ctx: CompanyContext, settlement: Settlement, allocations
             raise AppError("accounts.over_allocation",
                            f"Alocação {a.amount} excede o saldo em aberto {balance} do documento {item.source_doc_number}.",
                            409, "allocations")
-        item.settled_amount = item.settled_amount + a.amount
-        item.status = "settled" if item.settled_amount >= item.original_amount else "partially_settled"
-        settlement.allocations.append(SettlementAllocation(open_item_id=item.id, amount=a.amount, allocated_at=utcnow()))
+        if apply:
+            item.settled_amount = item.settled_amount + a.amount
+            item.status = "settled" if item.settled_amount >= item.original_amount else "partially_settled"
+        settlement.allocations.append(
+            SettlementAllocation(open_item_id=item.id, amount=a.amount, allocated_at=utcnow() if apply else None))
         total += a.amount
     if total > remaining:
         raise AppError("accounts.over_amount",
                        "A soma das alocações excede o valor disponível da liquidação.", 409, "allocations")
-    settlement.allocated_amount = settlement.allocated_amount + total
+    if apply:
+        settlement.allocated_amount = settlement.allocated_amount + total

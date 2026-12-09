@@ -27,6 +27,7 @@ router = APIRouter(prefix="/accounts", tags=["Contas Correntes"])
 READ = require_permission("accounts.read")
 RECEIPTS = require_permission("accounts.receipts.write")
 PAYMENTS = require_permission("accounts.payments.write")
+PAYMENTS_APPROVE = require_permission("accounts.payments.approve")
 
 ZERO = Decimal(0)
 
@@ -128,16 +129,28 @@ def create_payment(data: SettlementIn, ctx: CompanyContext = Depends(PAYMENTS), 
     return _settlement_out(s)
 
 
+@router.post("/payments/{sid}/approve", response_model=SettlementOut,
+             summary="Aprovar e executar um pagamento pendente (quem registou não pode aprovar)")
+def approve_payment(sid: str, ctx: CompanyContext = Depends(PAYMENTS_APPROVE), db: Session = Depends(get_db)):
+    s = svc.approve_payment(db, ctx, get_in_company(db, Settlement, sid, ctx.company.id, "Liquidação"))
+    db.commit()
+    db.refresh(s)
+    return _settlement_out(s)
+
+
 @router.get("/settlements", response_model=Page[SettlementOut])
 def list_settlements(
     kind: str | None = None,
     party_id: str | None = None,
+    status_: str | None = Query(None, alias="status"),
     page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
     ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
 ):
     query = select(Settlement).where(Settlement.company_id == ctx.company.id)
     if kind:
         query = query.where(Settlement.kind == kind)
+    if status_:
+        query = query.where(Settlement.status == status_)
     if party_id:
         query = query.where(Settlement.party_id == party_id)
     total = db.scalar(select(func.count()).select_from(query.subquery()))

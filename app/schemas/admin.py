@@ -44,6 +44,7 @@ class CompanyBase(BaseModel):
     base_currency: str = Field(default="AOA", min_length=3, max_length=3)
     fiscal_year_start_month: int = Field(default=1, ge=1, le=12)
     max_discount_pct: Decimal = Field(default=Decimal(10), ge=0, le=100)
+    payment_approval_limit: Decimal = Field(default=Decimal(0), ge=0, max_digits=18, decimal_places=2)
 
 
 class CompanyCreate(CompanyBase):
@@ -58,6 +59,7 @@ class CompanyUpdate(BaseModel):
     email: EmailStr | None = None
     phone: str | None = Field(default=None, max_length=50)
     max_discount_pct: Decimal | None = Field(default=None, ge=0, le=100)
+    payment_approval_limit: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
     status: Literal["active", "suspended"] | None = None
 
 

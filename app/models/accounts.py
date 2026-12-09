@@ -55,8 +55,12 @@ class Settlement(IdMixin, TimestampMixin, CompanyMixin, Base):
     currency: Mapped[str] = mapped_column(String(3), default="AOA", nullable=False)
     amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), nullable=False)
     allocated_amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
-    status: Mapped[str] = mapped_column(String(20), default="confirmed", nullable=False)  # confirmed | reversed
+    status: Mapped[str] = mapped_column(String(20), default="confirmed", nullable=False)  # confirmed | pending_approval | reversed
     notes: Mapped[str | None] = mapped_column(String(300))
+    treasury_account_id: Mapped[str | None] = mapped_column(String(36))  # conta onde o dinheiro entra/sai
+    submitted_by: Mapped[str | None] = mapped_column(String(36))
+    approved_by: Mapped[str | None] = mapped_column(String(36))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     allocations: Mapped[list["SettlementAllocation"]] = relationship(
         back_populates="settlement", cascade="all, delete-orphan", lazy="selectin"

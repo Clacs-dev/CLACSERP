@@ -196,7 +196,9 @@ Os ciclos de compra e de venda estão ligados de ponta a ponta pelos eventos do 
 - **Limite de crédito:** a emissão de encomenda/factura é bloqueada se levar o saldo a receber do cliente acima do seu `credit_limit`.
 - **Idempotência:** qualquer POST pode trazer o cabeçalho `Idempotency-Key`; repetir o pedido com a mesma chave devolve a resposta guardada (`X-Idempotent-Replay: true`) sem reexecutar — não duplica movimentos financeiros nem de stock. A chave é isolada por empresa.
 
-**Fica para depois (endurecimento, não funcional):** fila de erros de integração com repetição automática, workflow de aprovação de pagamentos, MFA/cifragem/backups/CI-CD e os conectores externos (AGT, bancos, Primavera, mensagens).
+- **Aprovação de pagamentos (segregação de funções, §12.2):** cada empresa tem um `payment_approval_limit`. Um pagamento a fornecedor acima desse valor fica `pending_approval` — não é numerado, não liquida documentos nem move tesouraria — até alguém **diferente de quem o registou** o aprovar em `POST /accounts/payments/{id}/approve` (permissão `accounts.payments.approve`). Só então se aplicam as alocações, se move o dinheiro e se emite o evento para a Contabilidade. Limite 0 = sem aprovação.
+
+**Fica para depois (endurecimento, não funcional):** fila de erros de integração com repetição automática, MFA/cifragem/backups/CI-CD e os conectores externos (AGT, bancos, Primavera, mensagens).
 
 Documentação interactiva: `http://localhost:8000/docs`.
 

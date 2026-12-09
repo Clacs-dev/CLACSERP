@@ -46,6 +46,7 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     "accounts.read": ("accounts", "Consultar contas correntes, documentos em aberto e extractos"),
     "accounts.receipts.write": ("accounts", "Registar recebimentos de clientes e alocá-los"),
     "accounts.payments.write": ("accounts", "Registar pagamentos a fornecedores e alocá-los"),
+    "accounts.payments.approve": ("accounts", "Aprovar pagamentos acima do limite"),
     # --- Tesouraria (Fase 5)
     "treasury.read": ("treasury", "Consultar contas, movimentos e saldos de tesouraria"),
     "treasury.accounts.write": ("treasury", "Criar e editar contas bancárias e caixas"),
