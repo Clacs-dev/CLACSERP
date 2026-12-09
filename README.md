@@ -115,8 +115,13 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 - Um **recebimento/pagamento** aloca-se a vários documentos; um documento recebe várias liquidações. Não se aloca acima do saldo em aberto nem acima do valor da liquidação.
 - O que fica por aplicar numa liquidação é um **adiantamento**, aplicável mais tarde com `/allocate`.
 - Saldos e antiguidade (vencidos) derivam dos documentos em aberto.
+- **Aprovação de pagamentos (§12.2):** ver secção de integração abaixo.
 
-**Ainda não incluído (Fase 4b):** compensação nota de crédito ↔ factura, gestão de cobranças (contactos, promessas) e estorno de liquidações.
+**Cobranças (§5.6):**
+- `GET /accounts/aging?as_of=&kind=receivable` — **mapa de antiguidade de saldos** por parceiro, com escalões `não vencido / 1-30 / 31-60 / 61-90 / +90` dias, total, vencido, dias máximos e data mais antiga.
+- `POST /accounts/reminders/generate` — gera **lembretes de cobrança** (rascunho) para cada cliente com dívida vencida há pelo menos `min_days` dias; o nível (1/2/3) sobe com o atraso e não se duplicam lembretes em rascunho para a mesma data. `GET /accounts/reminders`, `.../sent` (marcar enviado), `.../cancel`. O envio efectivo (email/WhatsApp) fica para os conectores externos. Permissão `accounts.collections.write`.
+
+**Ainda não incluído (Fase 4b):** compensação nota de crédito ↔ factura e estorno de liquidações.
 
 ### Fase 5 — Tesouraria
 

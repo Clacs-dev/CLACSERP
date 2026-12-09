@@ -79,3 +79,44 @@ class PartyBalanceOut(BaseModel):
     open_count: int
     balance: Decimal
     overdue: Decimal
+
+
+# ---------- Cobranças ----------
+class AgingBuckets(BaseModel):
+    not_due: Decimal
+    d_1_30: Decimal
+    d_31_60: Decimal
+    d_61_90: Decimal
+    d_90_plus: Decimal
+
+
+class AgingRowOut(BaseModel):
+    party_id: str
+    party_name: str | None
+    total: Decimal
+    overdue: Decimal
+    overdue_count: int
+    max_days: int
+    oldest_due: date | None
+    buckets: AgingBuckets
+
+
+class ReminderGenerateIn(BaseModel):
+    as_of: date | None = None
+    min_days: int = Field(default=1, ge=0)
+    channel: Literal["email", "whatsapp", "phone", "other"] = "email"
+
+
+class ReminderOut(ORMModel):
+    id: str
+    customer_id: str
+    customer_name: str | None
+    as_of: date
+    level: int
+    amount_overdue: Decimal
+    oldest_due_date: date | None
+    max_days_overdue: int
+    open_items_count: int
+    channel: str
+    status: str
+    notes: str | None

@@ -8,7 +8,7 @@ o que sobra fica como **adiantamento** (por aplicar). Compensação NC↔FT e co
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Date, DateTime, ForeignKey, String, UniqueConstraint
+from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin
@@ -76,3 +76,24 @@ class SettlementAllocation(IdMixin, Base):
     allocated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     settlement: Mapped[Settlement] = relationship(back_populates="allocations")
+
+
+class CollectionReminder(IdMixin, TimestampMixin, CompanyMixin, Base):
+    """Lembrete de cobrança a um cliente com dívida vencida (§5.6). draft → sent / cancelled.
+    O envio efectivo (email/WhatsApp) fica para os conectores externos; aqui regista-se o aviso."""
+
+    __tablename__ = "collection_reminders"
+
+    customer_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    customer_name: Mapped[str | None] = mapped_column(String(200))
+    as_of: Mapped[date] = mapped_column(Date, nullable=False)
+    level: Mapped[int] = mapped_column(Integer, default=1, nullable=False)  # 1=1º aviso, 2=2º, 3=pré-contencioso
+    amount_overdue: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
+    oldest_due_date: Mapped[date | None] = mapped_column(Date)
+    max_days_overdue: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    open_items_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    channel: Mapped[str] = mapped_column(String(20), default="email", nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False)
+    notes: Mapped[str | None] = mapped_column(String(300))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_by: Mapped[str | None] = mapped_column(String(36))

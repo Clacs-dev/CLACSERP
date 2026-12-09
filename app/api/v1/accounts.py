@@ -1,4 +1,5 @@
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Query, status
@@ -9,12 +10,15 @@ from app.core.clock import today
 from app.core.database import get_db
 from app.core.deps import CompanyContext, get_company_context, require_permission
 from app.core.errors import AppError
-from app.models import OpenItem, Settlement
+from app.models import CollectionReminder, OpenItem, Settlement
 from app.schemas.accounts import (
+    AgingRowOut,
     AllocateIn,
     AllocationOut,
     OpenItemOut,
     PartyBalanceOut,
+    ReminderGenerateIn,
+    ReminderOut,
     SettlementIn,
     SettlementOut,
 )
@@ -28,6 +32,7 @@ READ = require_permission("accounts.read")
 RECEIPTS = require_permission("accounts.receipts.write")
 PAYMENTS = require_permission("accounts.payments.write")
 PAYMENTS_APPROVE = require_permission("accounts.payments.approve")
+COLLECTIONS = require_permission("accounts.collections.write")
 
 ZERO = Decimal(0)
 
@@ -106,6 +111,63 @@ def balances(kind: str = Query("receivable"), ctx: CompanyContext = Depends(READ
            for pid, v in acc.items() if v["count"]]
     out.sort(key=lambda p: p.balance, reverse=True)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Cobranças
+# ---------------------------------------------------------------------------
+@router.get("/aging", response_model=list[AgingRowOut],
+            summary="Mapa de antiguidade de saldos (aging) por parceiro")
+def aging(as_of: date | None = None, kind: str = Query("receivable"),
+          ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return [AgingRowOut(**row) for row in svc.aging(db, ctx, as_of, kind)]
+
+
+@router.get("/reminders", response_model=Page[ReminderOut])
+def list_reminders(
+    status_: str | None = Query(None, alias="status"),
+    customer_id: str | None = None,
+    page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
+    ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
+):
+    query = select(CollectionReminder).where(CollectionReminder.company_id == ctx.company.id)
+    if status_:
+        query = query.where(CollectionReminder.status == status_)
+    if customer_id:
+        query = query.where(CollectionReminder.customer_id == customer_id)
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = db.scalars(query.order_by(CollectionReminder.created_at.desc()).offset((page - 1) * size).limit(size)).all()
+    return Page(items=rows, total=total, page=page, size=size)
+
+
+@router.post("/reminders/generate", response_model=list[ReminderOut], status_code=status.HTTP_201_CREATED,
+             summary="Gerar lembretes para clientes com dívida vencida")
+def generate_reminders(data: ReminderGenerateIn, ctx: CompanyContext = Depends(COLLECTIONS), db: Session = Depends(get_db)):
+    created = svc.generate_reminders(db, ctx, data.as_of, data.min_days, data.channel)
+    db.commit()
+    for r in created:
+        db.refresh(r)
+    return created
+
+
+def _reminder(db, ctx, rid) -> CollectionReminder:
+    return get_in_company(db, CollectionReminder, rid, ctx.company.id, "Lembrete")
+
+
+@router.post("/reminders/{rid}/sent", response_model=ReminderOut, summary="Marcar lembrete como enviado")
+def mark_reminder_sent(rid: str, ctx: CompanyContext = Depends(COLLECTIONS), db: Session = Depends(get_db)):
+    r = svc.mark_reminder_sent(db, ctx, _reminder(db, ctx, rid))
+    db.commit()
+    db.refresh(r)
+    return r
+
+
+@router.post("/reminders/{rid}/cancel", response_model=ReminderOut)
+def cancel_reminder(rid: str, ctx: CompanyContext = Depends(COLLECTIONS), db: Session = Depends(get_db)):
+    r = svc.cancel_reminder(db, ctx, _reminder(db, ctx, rid))
+    db.commit()
+    db.refresh(r)
+    return r
 
 
 # ---------------------------------------------------------------------------

@@ -7,7 +7,7 @@ from app.models.accounting import (
     JournalEntry,
     JournalEntryLine,
 )
-from app.models.accounts import OpenItem, Settlement, SettlementAllocation
+from app.models.accounts import CollectionReminder, OpenItem, Settlement, SettlementAllocation
 from app.models.audit import AuditLog
 from app.models.base import Base
 from app.models.events import DomainEvent
@@ -85,6 +85,7 @@ __all__ = [
     "AccountingPeriod",
     "GoodsReceipt",
     "GoodsReceiptLine",
+    "CollectionReminder",
     "IdempotencyKey",
     "Journal",
     "JournalEntry",

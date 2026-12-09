@@ -14,7 +14,15 @@ from sqlalchemy.orm import Session
 from app.core.clock import today
 from app.core.deps import CompanyContext
 from app.core.errors import AppError
-from app.models import Customer, DomainEvent, OpenItem, Settlement, SettlementAllocation, Supplier
+from app.models import (
+    CollectionReminder,
+    Customer,
+    DomainEvent,
+    OpenItem,
+    Settlement,
+    SettlementAllocation,
+    Supplier,
+)
 from app.models.base import utcnow
 from app.models import TreasuryAccount
 from app.services import audit, events, treasury
@@ -228,3 +236,103 @@ def _apply(db: Session, ctx: CompanyContext, settlement: Settlement, allocations
                        "A soma das alocações excede o valor disponível da liquidação.", 409, "allocations")
     if apply:
         settlement.allocated_amount = settlement.allocated_amount + total
+
+
+# ---------------------------------------------------------------------------
+# Cobranças: antiguidade de saldos (aging) e lembretes
+# ---------------------------------------------------------------------------
+def _bucket(days: int) -> str:
+    if days <= 0:
+        return "not_due"
+    if days <= 30:
+        return "d_1_30"
+    if days <= 60:
+        return "d_31_60"
+    if days <= 90:
+        return "d_61_90"
+    return "d_90_plus"
+
+
+_BUCKETS = ("not_due", "d_1_30", "d_31_60", "d_61_90", "d_90_plus")
+
+
+def _level_for(days: int) -> int:
+    if days <= 30:
+        return 1
+    if days <= 60:
+        return 2
+    return 3
+
+
+def _aging_rows(db: Session, ctx: CompanyContext, as_of: date, kind: str):
+    """Agrega, por parceiro, o saldo em aberto por escalão de atraso em relação a `as_of`."""
+    rows = db.scalars(select(OpenItem).where(
+        OpenItem.company_id == ctx.company.id, OpenItem.kind == kind)).all()
+    by_party: dict[str, dict] = {}
+    for i in rows:
+        bal = i.original_amount - i.settled_amount
+        if bal == 0:
+            continue
+        days = (as_of - i.due_date).days if i.due_date else 0
+        bucket = _bucket(days)
+        p = by_party.setdefault(i.party_id, {
+            "party_id": i.party_id, "party_name": i.party_name,
+            "buckets": {b: ZERO for b in _BUCKETS}, "total": ZERO,
+            "overdue": ZERO, "oldest_due": None, "max_days": 0, "overdue_count": 0,
+        })
+        p["buckets"][bucket] += bal
+        p["total"] += bal
+        if bucket != "not_due" and bal > 0:
+            p["overdue"] += bal
+            p["overdue_count"] += 1
+            p["max_days"] = max(p["max_days"], days)
+            if p["oldest_due"] is None or (i.due_date and i.due_date < p["oldest_due"]):
+                p["oldest_due"] = i.due_date
+    return sorted(by_party.values(), key=lambda r: r["overdue"], reverse=True)
+
+
+def aging(db: Session, ctx: CompanyContext, as_of: date | None = None, kind: str = "receivable"):
+    return _aging_rows(db, ctx, as_of or today(), kind)
+
+
+def generate_reminders(db: Session, ctx: CompanyContext, as_of: date | None = None,
+                       min_days: int = 1, channel: str = "email") -> list[CollectionReminder]:
+    """Cria lembretes (rascunho) para cada cliente com dívida vencida há pelo menos `min_days` dias.
+    Não duplica: salta clientes que já tenham um lembrete em rascunho para a mesma data."""
+    as_of = as_of or today()
+    existing = set(db.scalars(select(CollectionReminder.customer_id).where(
+        CollectionReminder.company_id == ctx.company.id, CollectionReminder.as_of == as_of,
+        CollectionReminder.status == "draft")))
+    created: list[CollectionReminder] = []
+    for r in _aging_rows(db, ctx, as_of, "receivable"):
+        if r["overdue"] <= 0 or r["max_days"] < min_days or r["party_id"] in existing:
+            continue
+        reminder = CollectionReminder(
+            tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, customer_id=r["party_id"],
+            customer_name=r["party_name"], as_of=as_of, level=_level_for(r["max_days"]),
+            amount_overdue=money(r["overdue"]), oldest_due_date=r["oldest_due"], max_days_overdue=r["max_days"],
+            open_items_count=r["overdue_count"], channel=channel, status="draft", created_by=ctx.user.id,
+        )
+        db.add(reminder)
+        created.append(reminder)
+    db.flush()
+    _log(db, ctx, "generate", "collection_reminders", ctx.company.id, {"as_of": as_of.isoformat(), "created": len(created)})
+    return created
+
+
+def mark_reminder_sent(db: Session, ctx: CompanyContext, reminder: CollectionReminder) -> CollectionReminder:
+    if reminder.status == "sent":
+        return reminder
+    if reminder.status != "draft":
+        raise AppError("accounts.reminder_state", "Só se envia um lembrete em rascunho.", 409)
+    reminder.status, reminder.sent_at, reminder.sent_by = "sent", utcnow(), ctx.user.id
+    _log(db, ctx, "send", "collection_reminder", reminder.id, {"customer_id": reminder.customer_id})
+    return reminder
+
+
+def cancel_reminder(db: Session, ctx: CompanyContext, reminder: CollectionReminder) -> CollectionReminder:
+    if reminder.status == "cancelled":
+        return reminder
+    reminder.status = "cancelled"
+    _log(db, ctx, "cancel", "collection_reminder", reminder.id, None)
+    return reminder

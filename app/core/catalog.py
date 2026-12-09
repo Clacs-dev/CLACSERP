@@ -48,6 +48,7 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     "accounts.receipts.write": ("accounts", "Registar recebimentos de clientes e alocá-los"),
     "accounts.payments.write": ("accounts", "Registar pagamentos a fornecedores e alocá-los"),
     "accounts.payments.approve": ("accounts", "Aprovar pagamentos acima do limite"),
+    "accounts.collections.write": ("accounts", "Gerir cobranças e lembretes de dívida"),
     # --- Tesouraria (Fase 5)
     "treasury.read": ("treasury", "Consultar contas, movimentos e saldos de tesouraria"),
     "treasury.accounts.write": ("treasury", "Criar e editar contas bancárias e caixas"),
@@ -131,6 +132,7 @@ SYSTEM_ROLES: dict[str, tuple[str, list[str]]] = {
             "accounts.read",
             "accounts.receipts.write",
             "accounts.payments.write",
+            "accounts.collections.write",
             "treasury.read",
             "treasury.accounts.write",
             "treasury.movements.write",
