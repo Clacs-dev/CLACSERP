@@ -93,6 +93,7 @@ class AgingBuckets(BaseModel):
 class AgingRowOut(BaseModel):
     party_id: str
     party_name: str | None
+    currency: str | None = None  # preenchido (moeda base) quando os valores são convertidos (in_base)
     total: Decimal
     overdue: Decimal
     overdue_count: int

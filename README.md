@@ -123,6 +123,17 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 
 **Ainda não incluído (Fase 4b):** compensação nota de crédito ↔ factura e estorno de liquidações.
 
+**Multimoeda — taxas de câmbio:**
+
+| Área | Endpoints (`/api/v1`) |
+|---|---|
+| Taxas de câmbio | `GET/POST /exchange-rates`, `DELETE /exchange-rates/{id}` |
+| Conversão | `GET /exchange-rates/convert?amount=&currency=&on=` |
+
+- Cada empresa tem uma **moeda base** (`Company.base_currency`, por defeito AOA). Uma taxa regista `1 unidade de <moeda> = <rate>` em moeda base, numa data; a mesma moeda+data **atualiza** em vez de duplicar. Permissões `exchange.rates.read` / `exchange.rates.write`.
+- A **conversão** usa a taxa mais recente com data ≤ data pedida; a moeda base vale 1; sem taxa disponível devolve `422`.
+- `GET /accounts/aging?in_base=true` devolve o **mapa de dívidas consolidado na moeda base** — cada saldo é convertido pela taxa da data do documento (exige taxa registada para cada moeda estrangeira).
+
 ### Fase 5 — Tesouraria
 
 | Área | Endpoints (`/api/v1`) |

@@ -11,6 +11,7 @@ from app.models.accounts import CollectionReminder, OpenItem, Settlement, Settle
 from app.models.audit import AuditLog
 from app.models.base import Base
 from app.models.events import DomainEvent
+from app.models.exchange import ExchangeRate
 from app.models.hr import (
     Employee,
     EmployeeComponent,
@@ -67,6 +68,7 @@ __all__ = [
     "CustomerAddress",
     "CustomerContact",
     "DomainEvent",
+    "ExchangeRate",
     "Item",
     "ItemCategory",
     "PriceList",

@@ -49,6 +49,9 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     "accounts.payments.write": ("accounts", "Registar pagamentos a fornecedores e alocá-los"),
     "accounts.payments.approve": ("accounts", "Aprovar pagamentos acima do limite"),
     "accounts.collections.write": ("accounts", "Gerir cobranças e lembretes de dívida"),
+    # --- Multimoeda / taxas de câmbio
+    "exchange.rates.read": ("exchange", "Consultar taxas de câmbio"),
+    "exchange.rates.write": ("exchange", "Registar e editar taxas de câmbio"),
     # --- Tesouraria (Fase 5)
     "treasury.read": ("treasury", "Consultar contas, movimentos e saldos de tesouraria"),
     "treasury.accounts.write": ("treasury", "Criar e editar contas bancárias e caixas"),
@@ -133,6 +136,8 @@ SYSTEM_ROLES: dict[str, tuple[str, list[str]]] = {
             "accounts.receipts.write",
             "accounts.payments.write",
             "accounts.collections.write",
+            "exchange.rates.read",
+            "exchange.rates.write",
             "treasury.read",
             "treasury.accounts.write",
             "treasury.movements.write",
@@ -144,6 +149,7 @@ SYSTEM_ROLES: dict[str, tuple[str, list[str]]] = {
         "Contabilista",
         [
             "accounts.read",
+            "exchange.rates.read",
             "treasury.read",
             "accounting.read",
             "accounting.config.write",

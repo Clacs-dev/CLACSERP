@@ -119,8 +119,9 @@ def balances(kind: str = Query("receivable"), ctx: CompanyContext = Depends(READ
 @router.get("/aging", response_model=list[AgingRowOut],
             summary="Mapa de antiguidade de saldos (aging) por parceiro")
 def aging(as_of: date | None = None, kind: str = Query("receivable"),
+          in_base: bool = Query(False, description="Converter saldos para a moeda base (mapa consolidado multimoeda)"),
           ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
-    return [AgingRowOut(**row) for row in svc.aging(db, ctx, as_of, kind)]
+    return [AgingRowOut(**row) for row in svc.aging(db, ctx, as_of, kind, in_base)]
 
 
 @router.get("/reminders", response_model=Page[ReminderOut])

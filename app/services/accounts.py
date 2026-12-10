@@ -25,7 +25,7 @@ from app.models import (
 )
 from app.models.base import utcnow
 from app.models import TreasuryAccount
-from app.services import audit, events, treasury
+from app.services import audit, events, exchange, treasury
 from app.services.lookup import get_in_company
 from app.services.series import allocate_number, ensure_series
 
@@ -264,19 +264,26 @@ def _level_for(days: int) -> int:
     return 3
 
 
-def _aging_rows(db: Session, ctx: CompanyContext, as_of: date, kind: str):
-    """Agrega, por parceiro, o saldo em aberto por escalão de atraso em relação a `as_of`."""
+def _aging_rows(db: Session, ctx: CompanyContext, as_of: date, kind: str, in_base: bool = False):
+    """Agrega, por parceiro, o saldo em aberto por escalão de atraso em relação a `as_of`.
+
+    Com `in_base=True`, cada saldo é convertido para a moeda base da empresa pela taxa da data do
+    documento (mapa consolidado multimoeda); exige taxa registada para cada moeda estrangeira."""
     rows = db.scalars(select(OpenItem).where(
         OpenItem.company_id == ctx.company.id, OpenItem.kind == kind)).all()
     by_party: dict[str, dict] = {}
+    base = ctx.company.base_currency.upper()
     for i in rows:
         bal = i.original_amount - i.settled_amount
         if bal == 0:
             continue
+        if in_base and i.currency and i.currency.upper() != base:
+            bal = exchange.convert_to_base(db, ctx.company, bal, i.currency, i.issue_date)
         days = (as_of - i.due_date).days if i.due_date else 0
         bucket = _bucket(days)
         p = by_party.setdefault(i.party_id, {
             "party_id": i.party_id, "party_name": i.party_name,
+            "currency": base if in_base else None,
             "buckets": {b: ZERO for b in _BUCKETS}, "total": ZERO,
             "overdue": ZERO, "oldest_due": None, "max_days": 0, "overdue_count": 0,
         })
@@ -291,8 +298,9 @@ def _aging_rows(db: Session, ctx: CompanyContext, as_of: date, kind: str):
     return sorted(by_party.values(), key=lambda r: r["overdue"], reverse=True)
 
 
-def aging(db: Session, ctx: CompanyContext, as_of: date | None = None, kind: str = "receivable"):
-    return _aging_rows(db, ctx, as_of or today(), kind)
+def aging(db: Session, ctx: CompanyContext, as_of: date | None = None, kind: str = "receivable",
+          in_base: bool = False):
+    return _aging_rows(db, ctx, as_of or today(), kind, in_base)
 
 
 def generate_reminders(db: Session, ctx: CompanyContext, as_of: date | None = None,
