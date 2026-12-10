@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./data/clacs_erp.db"
     secret_key: str = DEFAULT_SECRET
     access_token_expire_minutes: int = 60
+    refresh_token_expire_days: int = 14
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
 
     @property

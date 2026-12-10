@@ -1,3 +1,4 @@
+import jwt
 from fastapi import APIRouter, Depends, Request
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy import select
@@ -6,13 +7,20 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.errors import AppError
-from app.core.security import create_access_token, verify_password
+from app.core.security import create_access_token, create_refresh_token, decode_access_token, verify_password
 from app.models import Company, User, UserCompanyRole
 from app.models.base import utcnow
-from app.schemas.admin import MeCompany, MeOut, TokenOut
+from app.schemas.admin import MeCompany, MeOut, RefreshIn, TokenOut
 from app.services import audit
 
 router = APIRouter(prefix="/auth", tags=["Autenticação"])
+
+
+def _tokens(user: User) -> TokenOut:
+    access, access_exp = create_access_token(user.id, user.tenant_id)
+    refresh, refresh_exp = create_refresh_token(user.id, user.tenant_id)
+    return TokenOut(access_token=access, expires_in=access_exp,
+                    refresh_token=refresh, refresh_expires_in=refresh_exp)
 
 
 @router.post("/token", response_model=TokenOut, summary="Iniciar sessão (username = email)")
@@ -39,8 +47,22 @@ def login(request: Request, form: OAuth2PasswordRequestForm = Depends(), db: Ses
     user.last_login_at = utcnow()
     audit.record(db, action="login", entity="user", entity_id=user.id, tenant_id=user.tenant_id, user_id=user.id, ip_address=ip)
     db.commit()
-    token, expires_in = create_access_token(user.id, user.tenant_id)
-    return TokenOut(access_token=token, expires_in=expires_in)
+    return _tokens(user)
+
+
+@router.post("/refresh", response_model=TokenOut,
+             summary="Renovar a sessão a partir do refresh token (devolve novos tokens)")
+def refresh(data: RefreshIn, db: Session = Depends(get_db)):
+    try:
+        payload = decode_access_token(data.refresh_token)
+    except jwt.PyJWTError:
+        raise AppError("auth.invalid_token", "Refresh token inválido ou expirado.", 401)
+    if payload.get("typ") != "refresh":
+        raise AppError("auth.invalid_token", "O token fornecido não é um refresh token.", 401)
+    user = db.get(User, payload.get("sub"))
+    if user is None or user.status != "active" or user.tenant_id != payload.get("tid"):
+        raise AppError("auth.invalid_token", "Sessão inválida ou expirada.", 401)
+    return _tokens(user)  # rotação: devolve também um novo refresh token
 
 
 @router.get("/me", response_model=MeOut, summary="Utilizador da sessão e empresas a que tem acesso")

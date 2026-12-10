@@ -13,7 +13,7 @@ com profissionais (contabilista/fiscalista) em Angola; cada fase tem sub-itens d
 
 | Área | Endpoints (`/api/v1`) |
 |---|---|
-| Autenticação (JWT) | `POST /auth/token`, `GET /auth/me` |
+| Autenticação (JWT) | `POST /auth/token`, `POST /auth/refresh`, `GET /auth/me` |
 | Empresas | `GET/POST /companies`, `GET/PATCH /companies/current` |
 | Utilizadores e acessos | `GET/POST /users`, `GET/PATCH /users/{id}`, `POST/DELETE /users/{id}/assignments` |
 | Perfis e permissões | `GET /permissions`, `GET/POST /roles`, `PATCH /roles/{id}` |
@@ -215,6 +215,7 @@ Documentação interactiva: `http://localhost:8000/docs`.
 ### Conceitos
 - **Organização (tenant)** contém uma ou várias **empresas**. Todos os dados operacionais têm `tenant_id` e `company_id`.
 - **Empresa activa** é indicada em cada pedido pelo cabeçalho `X-Company-Id`. O backend valida o acesso e as permissões em cada endpoint.
+- **Sessão (JWT):** `POST /auth/token` (username = email) devolve um **access token** (curto, 60 min) e um **refresh token** (longo, 14 dias). Os pedidos usam `Authorization: Bearer <access token>`; quando este expira, `POST /auth/refresh` troca o refresh token por um novo par (rotação). O refresh token não é aceite como *bearer* e o access token não é aceite em `/auth/refresh`. Validades configuráveis por `ACCESS_TOKEN_EXPIRE_MINUTES` e `REFRESH_TOKEN_EXPIRE_DAYS`.
 - **Administrador da organização** (`is_tenant_admin`) gere empresas, utilizadores e perfis. Os restantes utilizadores recebem **perfis por empresa** (`company_admin`, `auditor`, ou perfis próprios).
 - **Séries**: numeração atómica por empresa, tipo documental e exercício (`app/services/series.py`). Formato: `FT A2026/15`. Uma série fechada deixa de numerar.
 - **Auditoria**: cada operação grava quem, o quê, quando, valores anteriores/novos, IP e `correlation_id` na mesma transacção.

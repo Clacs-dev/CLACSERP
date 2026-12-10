@@ -21,6 +21,8 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
         payload = decode_access_token(token)
     except jwt.PyJWTError:
         raise AppError("auth.invalid_token", "Sessão inválida ou expirada.", 401)
+    if payload.get("typ") == "refresh":
+        raise AppError("auth.invalid_token", "Use o access token, não o refresh token.", 401)
     user = db.get(User, payload.get("sub"))
     if user is None or user.status != "active" or user.tenant_id != payload.get("tid"):
         raise AppError("auth.invalid_token", "Sessão inválida ou expirada.", 401)
