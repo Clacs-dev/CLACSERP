@@ -1,6 +1,5 @@
 import jwt
-from fastapi import APIRouter, Depends, Request
-from fastapi.security import OAuth2PasswordRequestForm
+from fastapi import APIRouter, Depends, Form, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -24,12 +23,17 @@ def _tokens(user: User) -> TokenOut:
 
 
 @router.post("/token", response_model=TokenOut, summary="Iniciar sessão (username = email)")
-def login(request: Request, form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
-    email = form.username.strip().lower()
+def login(
+    request: Request,
+    username: str = Form(..., description="Email do utilizador"),
+    password: str = Form(...),
+    db: Session = Depends(get_db),
+):
+    email = username.strip().lower()
     user = db.scalar(select(User).where(User.email == email))
     ip = request.client.host if request.client else None
 
-    if user is None or not verify_password(form.password, user.password_hash):
+    if user is None or not verify_password(password, user.password_hash):
         audit.record(
             db,
             action="login_failed",
