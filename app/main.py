@@ -11,7 +11,7 @@ from app.core.context import correlation_id_var
 from app.core.database import SessionLocal, upgrade_database
 from app.core.errors import error_response, register_error_handlers
 from app.core.idempotency import idempotency_middleware
-from app.services.bootstrap import ensure_bootstrap, sync_permissions
+from app.services.bootstrap import ensure_bootstrap, sync_permissions, sync_system_roles
 
 settings = get_settings()
 
@@ -23,6 +23,7 @@ async def lifespan(_: FastAPI):
     # O catálogo de permissões acompanha sempre o código; cria o admin inicial se ainda não existir.
     with SessionLocal() as db:
         sync_permissions(db)
+        sync_system_roles(db)  # corrige a deriva de privilégios dos perfis de sistema já existentes
         ensure_bootstrap(db)
         db.commit()
     yield

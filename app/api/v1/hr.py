@@ -41,7 +41,7 @@ def _emp(db, ctx, eid) -> Employee:
     return get_in_company(db, Employee, eid, ctx.company.id, "Colaborador")
 
 
-@router.get("/employees", response_model=Page[EmployeeOut])
+@router.get("/employees", response_model=Page[EmployeeOut], summary="Listar colaboradores")
 def list_employees(
     q: str | None = Query(None, description="Código ou nome"),
     status_: str | None = Query(None, alias="status"),
@@ -59,17 +59,18 @@ def list_employees(
     return Page(items=rows, total=total, page=page, size=size)
 
 
-@router.post("/employees", response_model=EmployeeOut, status_code=status.HTTP_201_CREATED)
+@router.post("/employees", response_model=EmployeeOut, status_code=status.HTTP_201_CREATED,
+             summary="Criar colaborador")
 def create_employee(data: EmployeeIn, ctx: CompanyContext = Depends(EMP), db: Session = Depends(get_db)):
     return _commit(db, svc.create_employee(db, ctx, data))
 
 
-@router.get("/employees/{eid}", response_model=EmployeeOut)
+@router.get("/employees/{eid}", response_model=EmployeeOut, summary="Consultar colaborador")
 def get_employee(eid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return _emp(db, ctx, eid)
 
 
-@router.patch("/employees/{eid}", response_model=EmployeeOut)
+@router.patch("/employees/{eid}", response_model=EmployeeOut, summary="Editar colaborador")
 def update_employee(eid: str, data: EmployeeIn, ctx: CompanyContext = Depends(EMP), db: Session = Depends(get_db)):
     return _commit(db, svc.update_employee(db, ctx, _emp(db, ctx, eid), data))
 
@@ -82,18 +83,19 @@ def set_components(eid: str, data: EmployeeComponentsIn, ctx: CompanyContext = D
 # ---------------------------------------------------------------------------
 # Componentes salariais
 # ---------------------------------------------------------------------------
-@router.get("/components", response_model=list[ComponentOut])
+@router.get("/components", response_model=list[ComponentOut], summary="Listar componentes salariais")
 def list_components(ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return db.scalars(select(SalaryComponent).where(SalaryComponent.company_id == ctx.company.id)
                       .order_by(SalaryComponent.code)).all()
 
 
-@router.post("/components", response_model=ComponentOut, status_code=status.HTTP_201_CREATED)
+@router.post("/components", response_model=ComponentOut, status_code=status.HTTP_201_CREATED,
+             summary="Criar componente salarial")
 def create_component(data: ComponentIn, ctx: CompanyContext = Depends(CONFIG), db: Session = Depends(get_db)):
     return _commit(db, svc.create_component(db, ctx, data))
 
 
-@router.patch("/components/{cid}", response_model=ComponentOut)
+@router.patch("/components/{cid}", response_model=ComponentOut, summary="Editar componente salarial")
 def update_component(cid: str, data: ComponentIn, ctx: CompanyContext = Depends(CONFIG), db: Session = Depends(get_db)):
     comp = get_in_company(db, SalaryComponent, cid, ctx.company.id, "Componente")
     return _commit(db, svc.update_component(db, ctx, comp, data))
@@ -106,7 +108,7 @@ def _run(db, ctx, rid) -> PayrollRun:
     return get_in_company(db, PayrollRun, rid, ctx.company.id, "Processamento")
 
 
-@router.get("/payroll-runs", response_model=Page[RunSummaryOut])
+@router.get("/payroll-runs", response_model=Page[RunSummaryOut], summary="Listar processamentos salariais")
 def list_runs(
     status_: str | None = Query(None, alias="status"),
     page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
@@ -127,21 +129,21 @@ def create_run(data: RunIn, ctx: CompanyContext = Depends(PAY), db: Session = De
     return _commit(db, svc.create_run(db, ctx, data))
 
 
-@router.get("/payroll-runs/{rid}", response_model=RunOut)
+@router.get("/payroll-runs/{rid}", response_model=RunOut, summary="Consultar processamento salarial")
 def get_run(rid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return _run(db, ctx, rid)
 
 
-@router.post("/payroll-runs/{rid}/approve", response_model=RunOut)
+@router.post("/payroll-runs/{rid}/approve", response_model=RunOut, summary="Aprovar processamento salarial")
 def approve_run(rid: str, ctx: CompanyContext = Depends(PAY), db: Session = Depends(get_db)):
     return _commit(db, svc.approve_run(db, ctx, _run(db, ctx, rid)))
 
 
-@router.post("/payroll-runs/{rid}/close", response_model=RunOut)
+@router.post("/payroll-runs/{rid}/close", response_model=RunOut, summary="Fechar processamento salarial")
 def close_run(rid: str, ctx: CompanyContext = Depends(PAY), db: Session = Depends(get_db)):
     return _commit(db, svc.close_run(db, ctx, _run(db, ctx, rid)))
 
 
-@router.post("/payroll-runs/{rid}/cancel", response_model=RunOut)
+@router.post("/payroll-runs/{rid}/cancel", response_model=RunOut, summary="Anular processamento salarial")
 def cancel_run(rid: str, data: ReasonIn, ctx: CompanyContext = Depends(PAY), db: Session = Depends(get_db)):
     return _commit(db, svc.cancel_run(db, ctx, _run(db, ctx, rid), data.reason))

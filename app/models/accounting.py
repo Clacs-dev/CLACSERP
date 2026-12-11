@@ -41,11 +41,28 @@ class Journal(IdMixin, TimestampMixin, CompanyMixin, Base):
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
 
 
+class FiscalYear(IdMixin, TimestampMixin, CompanyMixin, Base):
+    """Exercício económico (§9). Entidade concreta que agrupa os períodos (meses) e é **autoritativa**:
+    nenhum lançamento entra num exercício fechado. O fecho do exercício fecha os seus períodos."""
+
+    __tablename__ = "fiscal_years"
+    __table_args__ = (UniqueConstraint("company_id", "code", name="uq_fiscal_years_company_code"),)
+
+    code: Mapped[str] = mapped_column(String(10), nullable=False)       # ex.: "2026" (ano civil de início)
+    name: Mapped[str | None] = mapped_column(String(100))               # ex.: "Exercício 2026"
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(10), default="open", nullable=False)  # open|closed
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_by: Mapped[str | None] = mapped_column(String(36))
+
+
 class AccountingPeriod(IdMixin, TimestampMixin, CompanyMixin, Base):
     __tablename__ = "accounting_periods"
     __table_args__ = (UniqueConstraint("company_id", "code", name="uq_accounting_periods_company_code"),)
 
     code: Mapped[str] = mapped_column(String(20), nullable=False)       # ex.: 2026 ou 2026-01
+    fiscal_year_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("fiscal_years.id"), index=True)
     start_date: Mapped[date] = mapped_column(Date, nullable=False)
     end_date: Mapped[date] = mapped_column(Date, nullable=False)
     status: Mapped[str] = mapped_column(String(10), default="open", nullable=False)  # open|closed

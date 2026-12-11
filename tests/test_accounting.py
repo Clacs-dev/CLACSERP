@@ -6,6 +6,7 @@ from app.core.clock import today
 from tests.conftest import login
 
 YEAR = today().year
+MONTH_CODE = f"{YEAR}-{today().month:02d}"
 D = Decimal
 
 
@@ -51,7 +52,8 @@ def _tb(api):
 def test_defaults_seeded(api, book):
     assert {"11", "12", "31", "32", "3431", "3432", "61", "71"} <= set(book["accounts"])
     assert {"VD", "CP", "TZ", "OD"} <= set(book["journals"])
-    assert any(p["code"] == str(YEAR) and p["status"] == "open" for p in book["periods"])
+    assert sum(1 for p in book["periods"] if p["fiscal_year_id"]) == 12
+    assert any(p["code"] == MONTH_CODE and p["status"] == "open" for p in book["periods"])
     assert api.ok("get", "/accounting/mapping") is not None
 
 
@@ -78,7 +80,7 @@ def test_unbalanced_entry_rejected(api, book):
 
 def test_cannot_post_in_closed_period(api, book):
     a = book["accounts"]
-    period = next(p for p in book["periods"] if p["code"] == str(YEAR))
+    period = next(p for p in book["periods"] if p["code"] == MONTH_CODE)
     api.ok("post", f"/accounting/periods/{period['id']}/close")
     entry = api.ok("post", "/accounting/entries", {"journal_id": book["journals"]["OD"],
         "lines": [{"account_id": a["12"], "debit": "100"}, {"account_id": a["71"], "credit": "100"}]}, 201)

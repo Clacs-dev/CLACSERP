@@ -57,6 +57,24 @@ class UnitOut(ORMModel):
     status: str
 
 
+# ---------- Moedas ----------
+class CurrencyIn(BaseModel):
+    code: Currency  # ISO 4217, 3 letras maiúsculas
+    name: str = Field(min_length=1, max_length=80)
+    symbol: str | None = Field(default=None, max_length=8)
+    decimal_places: int = Field(default=2, ge=0, le=4)
+    status: Literal["active", "inactive"] = "active"
+
+
+class CurrencyOut(ORMModel):
+    id: str
+    code: str
+    name: str
+    symbol: str | None
+    decimal_places: int
+    status: str
+
+
 class CategoryIn(BaseModel):
     code: Code
     name: str = Field(min_length=1, max_length=100)

@@ -20,9 +20,27 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 14
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
 
+    # URL base do frontend (para os links de convite / reposição de senha).
+    app_base_url: str = "http://localhost:5173"
+    invite_token_expire_hours: int = 168  # 7 dias
+    reset_token_expire_hours: int = 2
+
+    # SMTP (envio de convites e reposições). Sem SMTP_HOST, o email não é enviado
+    # e, em desenvolvimento, o token é devolvido na resposta para testes.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = "CLACS ERP <no-reply@clacs.local>"
+    smtp_tls: bool = True
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def smtp_configured(self) -> bool:
+        return bool(self.smtp_host)
 
     @property
     def is_production(self) -> bool:

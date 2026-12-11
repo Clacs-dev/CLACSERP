@@ -5,6 +5,7 @@ no arranque (services/bootstrap.sync_permissions) e pelo scripts/seed.py.
 """
 
 from dataclasses import dataclass, field
+from enum import Enum
 
 PERMISSIONS: dict[str, tuple[str, str]] = {
     # código: (módulo, descrição)
@@ -187,6 +188,10 @@ DOCUMENT_TYPES: dict[str, str] = {
 }
 
 
+# Enum dos códigos de tipo documental (para validação e dropdown no Swagger).
+DocumentTypeCode = Enum("DocumentTypeCode", {code: code for code in DOCUMENT_TYPES})
+
+
 @dataclass(frozen=True)
 class SalesDocType:
     name: str
@@ -215,6 +220,12 @@ DEFAULT_TAX_CODES = [
     ("IVA7", "IVA taxa reduzida", "7", None, None),
     ("IVA5", "IVA taxa reduzida", "5", None, None),
     ("ISE", "Isento", "0", "M00", "Motivo de isenção a definir"),
+]
+DEFAULT_CURRENCIES = [
+    # (código, nome, símbolo, casas decimais)
+    ("AOA", "Kwanza", "Kz", 2),
+    ("USD", "Dólar dos Estados Unidos", "$", 2),
+    ("EUR", "Euro", "€", 2),
 ]
 DEFAULT_UNITS = [
     ("UN", "Unidade", 0),

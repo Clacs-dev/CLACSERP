@@ -11,6 +11,7 @@ from datetime import date
 from app.core.catalog import (
     DEFAULT_ACCOUNT_MAPPING,
     DEFAULT_ACCOUNTS,
+    DEFAULT_CURRENCIES,
     DEFAULT_JOURNALS,
     DEFAULT_TAX_CODES,
     DEFAULT_UNITS,
@@ -20,9 +21,9 @@ from app.core.catalog import (
 from app.core.security import hash_password
 from app.models import (
     Account,
-    AccountingPeriod,
     AccountMapping,
     Company,
+    Currency,
     Journal,
     Permission,
     Role,
@@ -61,8 +62,30 @@ def ensure_system_roles(db: Session, tenant_id: str) -> dict[str, Role]:
     return roles
 
 
+def sync_system_roles(db: Session) -> None:
+    """Re-sincroniza os perfis de sistema de TODAS as organizações com o catálogo.
+
+    Corrige a deriva de privilégios: quando se acrescentam permissões ao código, os perfis
+    de sistema (`company_admin`, `auditor`, …) das organizações já existentes passam a incluí-las.
+    Deve correr no arranque, depois de `sync_permissions`.
+    """
+    for tenant_id in list(db.scalars(select(Tenant.id))):
+        ensure_system_roles(db, tenant_id)
+    db.flush()
+
+
 def ensure_company_defaults(db: Session, company: Company) -> None:
-    """Impostos e unidades por defeito de uma empresa (idempotente)."""
+    """Impostos, unidades, moedas e armazéns por defeito de uma empresa (idempotente)."""
+    # Moedas: as do catálogo + a moeda base da empresa (garantida, com 2 casas por omissão).
+    existing_cur = set(db.scalars(select(Currency.code).where(Currency.company_id == company.id)))
+    wanted = {c[0]: c for c in DEFAULT_CURRENCIES}
+    base = (company.base_currency or "AOA").strip().upper()
+    wanted.setdefault(base, (base, base, None, 2))
+    for code, name, symbol, decimal_places in wanted.values():
+        if code not in existing_cur:
+            db.add(Currency(tenant_id=company.tenant_id, company_id=company.id, code=code,
+                            name=name, symbol=symbol, decimal_places=decimal_places))
+
     taxes = set(db.scalars(select(TaxCode.code).where(TaxCode.company_id == company.id)))
     for code, name, rate, exemption_code, exemption_reason in DEFAULT_TAX_CODES:
         if code not in taxes:
@@ -104,11 +127,9 @@ def ensure_accounting_defaults(db: Session, company: Company) -> None:
             j = Journal(tenant_id=company.tenant_id, company_id=company.id, code=code, name=name, journal_type=jtype)
             db.add(j)
             journals[code] = j
-    year = date.today().year
-    if not db.scalar(select(AccountingPeriod.id).where(AccountingPeriod.company_id == company.id,
-                                                       AccountingPeriod.code == str(year))):
-        db.add(AccountingPeriod(tenant_id=company.tenant_id, company_id=company.id, code=str(year),
-                                start_date=date(year, 1, 1), end_date=date(year, 12, 31), status="open"))
+    # Exercício concreto do ano corrente (com os 12 períodos mensais), em vez de um período anual solto.
+    from app.services.fiscalyear import seed_fiscal_year
+    seed_fiscal_year(db, company)
     db.flush()
     if not db.scalar(select(AccountMapping.id).where(AccountMapping.company_id == company.id)):
         db.add(AccountMapping(

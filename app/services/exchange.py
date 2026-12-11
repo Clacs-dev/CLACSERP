@@ -16,8 +16,7 @@ from app.core.deps import CompanyContext
 from app.core.errors import AppError
 from app.models import ExchangeRate
 from app.services import audit
-
-CENT = Decimal("0.01")
+from app.services import currency as currency_svc
 
 
 def _norm(currency: str | None, fallback: str = "") -> str:
@@ -33,10 +32,11 @@ def set_rate(db: Session, ctx: CompanyContext, currency: str, rate: Decimal,
              rate_date: date | None = None, source: str | None = None, notes: str | None = None) -> ExchangeRate:
     base = _norm(ctx.company.base_currency)
     currency = _norm(currency)
-    if len(currency) != 3:
-        raise AppError("exchange.currency", "Moeda inválida (código ISO 4217 de 3 letras).", 422, "currency")
     if currency == base:
         raise AppError("exchange.base_currency", f"A moeda base ({base}) não precisa de taxa de câmbio.", 422, "currency")
+    if currency_svc.get_active(db, ctx.company.id, currency) is None:
+        raise AppError("exchange.currency",
+                       f"Moeda {currency} não está registada (ou está inactiva) nesta empresa.", 422, "currency")
     rate = Decimal(rate)
     if rate <= 0:
         raise AppError("exchange.rate", "A taxa de câmbio tem de ser maior que zero.", 422, "rate")
@@ -94,6 +94,7 @@ def get_rate(db: Session, company, currency: str | None, on_date: date | None = 
 
 def convert_to_base(db: Session, company, amount: Decimal, currency: str | None,
                     on_date: date | None = None) -> Decimal:
-    """Converte `amount` (em `currency`) para a moeda base da empresa, arredondado a 2 casas."""
+    """Converte `amount` (em `currency`) para a moeda base, arredondado às casas decimais da moeda base."""
     rate = get_rate(db, company, currency, on_date)
-    return (Decimal(amount) * rate).quantize(CENT, rounding=ROUND_HALF_UP)
+    places = currency_svc.decimal_places(db, company.id, _norm(company.base_currency))
+    return (Decimal(amount) * rate).quantize(currency_svc.quantum(places), rounding=ROUND_HALF_UP)

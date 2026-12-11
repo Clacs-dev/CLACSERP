@@ -1,11 +1,18 @@
+import secrets
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
 import jwt
 
 from app.core.config import get_settings
+from app.core.errors import AppError
 
 ALGORITHM = "HS256"
+
+
+def unusable_password_hash() -> str:
+    """Hash de uma senha aleatória impossível de adivinhar (p. ex. utilizador convidado)."""
+    return hash_password(secrets.token_urlsafe(32))
 
 
 def hash_password(password: str) -> str:
@@ -38,3 +45,24 @@ def create_refresh_token(user_id: str, tenant_id: str) -> tuple[str, int]:
 
 def decode_access_token(token: str) -> dict:
     return jwt.decode(token, get_settings().secret_key, algorithms=[ALGORITHM])
+
+
+def create_action_token(user_id: str, purpose: str, expires_hours: int) -> str:
+    """Token assinado de uso único-ish para convite/reposição (purpose = 'invite' | 'reset')."""
+    now = datetime.now(timezone.utc)
+    payload = {"sub": user_id, "purpose": purpose, "iat": now,
+               "exp": now + timedelta(hours=expires_hours)}
+    return jwt.encode(payload, get_settings().secret_key, algorithm=ALGORITHM)
+
+
+def decode_action_token(token: str, purpose: str) -> str:
+    """Valida o token e devolve o user_id; levanta AppError se inválido/expirado/propósito errado."""
+    try:
+        payload = jwt.decode(token, get_settings().secret_key, algorithms=[ALGORITHM])
+    except jwt.ExpiredSignatureError:
+        raise AppError("auth.token_expired", "O link expirou. Peça um novo.", 400, "token")
+    except jwt.PyJWTError:
+        raise AppError("auth.token_invalid", "Link inválido.", 400, "token")
+    if payload.get("purpose") != purpose:
+        raise AppError("auth.token_invalid", "Link inválido.", 400, "token")
+    return payload["sub"]

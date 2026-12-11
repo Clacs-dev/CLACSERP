@@ -49,17 +49,36 @@ class JournalOut(ORMModel):
     status: str
 
 
+# ---------- Exercícios ----------
+class FiscalYearIn(BaseModel):
+    year: int = Field(ge=1900, le=2200, description="Ano civil de início do exercício")
+    name: str | None = Field(default=None, max_length=100)
+    generate_periods: bool = Field(default=True, description="Gerar automaticamente os 12 períodos mensais")
+
+
+class FiscalYearOut(ORMModel):
+    id: str
+    code: str
+    name: str | None
+    start_date: date
+    end_date: date
+    status: str
+    closed_at: datetime | None
+
+
 # ---------- Períodos ----------
 class PeriodIn(BaseModel):
     code: Code
     start_date: date
     end_date: date
     status: Literal["open", "closed"] = "open"
+    fiscal_year_id: str | None = None
 
 
 class PeriodOut(ORMModel):
     id: str
     code: str
+    fiscal_year_id: str | None
     start_date: date
     end_date: date
     status: str

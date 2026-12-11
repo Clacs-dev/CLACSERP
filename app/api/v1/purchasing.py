@@ -45,7 +45,7 @@ def _commit(db: Session, obj):
 # ---------------------------------------------------------------------------
 # Fornecedores
 # ---------------------------------------------------------------------------
-@router.get("/suppliers", response_model=Page[SupplierOut])
+@router.get("/suppliers", response_model=Page[SupplierOut], summary="Listar fornecedores")
 def list_suppliers(
     q: str | None = Query(None, description="Código, nome ou NIF"),
     status_: str | None = Query(None, alias="status"),
@@ -65,17 +65,18 @@ def list_suppliers(
     return Page(items=rows, total=total, page=page, size=size)
 
 
-@router.post("/suppliers", response_model=SupplierOut, status_code=status.HTTP_201_CREATED)
+@router.post("/suppliers", response_model=SupplierOut, status_code=status.HTTP_201_CREATED,
+             summary="Criar fornecedor")
 def create_supplier(data: SupplierIn, ctx: CompanyContext = Depends(SUP), db: Session = Depends(get_db)):
     return _commit(db, svc.create_supplier(db, ctx, data))
 
 
-@router.get("/suppliers/{supplier_id}", response_model=SupplierOut)
+@router.get("/suppliers/{supplier_id}", response_model=SupplierOut, summary="Consultar fornecedor")
 def get_supplier(supplier_id: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return get_in_company(db, Supplier, supplier_id, ctx.company.id, "Fornecedor")
 
 
-@router.patch("/suppliers/{supplier_id}", response_model=SupplierOut)
+@router.patch("/suppliers/{supplier_id}", response_model=SupplierOut, summary="Editar fornecedor")
 def update_supplier(supplier_id: str, data: SupplierIn, ctx: CompanyContext = Depends(SUP), db: Session = Depends(get_db)):
     supplier = get_in_company(db, Supplier, supplier_id, ctx.company.id, "Fornecedor")
     return _commit(db, svc.update_supplier(db, ctx, supplier, data))
@@ -88,7 +89,7 @@ def _req(db, ctx, rid) -> Requisition:
     return get_in_company(db, Requisition, rid, ctx.company.id, "Requisição")
 
 
-@router.get("/requisitions", response_model=Page[RequisitionOut])
+@router.get("/requisitions", response_model=Page[RequisitionOut], summary="Listar requisições")
 def list_requisitions(
     status_: str | None = Query(None, alias="status"),
     page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
@@ -102,17 +103,18 @@ def list_requisitions(
     return Page(items=rows, total=total, page=page, size=size)
 
 
-@router.post("/requisitions", response_model=RequisitionOut, status_code=status.HTTP_201_CREATED)
+@router.post("/requisitions", response_model=RequisitionOut, status_code=status.HTTP_201_CREATED,
+             summary="Criar requisição interna")
 def create_requisition(data: RequisitionIn, ctx: CompanyContext = Depends(REQW), db: Session = Depends(get_db)):
     return _commit(db, svc.create_requisition(db, ctx, data))
 
 
-@router.get("/requisitions/{rid}", response_model=RequisitionOut)
+@router.get("/requisitions/{rid}", response_model=RequisitionOut, summary="Consultar requisição")
 def get_requisition(rid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return _req(db, ctx, rid)
 
 
-@router.post("/requisitions/{rid}/submit", response_model=RequisitionOut)
+@router.post("/requisitions/{rid}/submit", response_model=RequisitionOut, summary="Submeter requisição para aprovação")
 def submit_requisition(rid: str, ctx: CompanyContext = Depends(REQW), db: Session = Depends(get_db)):
     return _commit(db, svc.submit_requisition(db, ctx, _req(db, ctx, rid)))
 
@@ -129,7 +131,7 @@ def _order(db, ctx, oid) -> PurchaseOrder:
     return get_in_company(db, PurchaseOrder, oid, ctx.company.id, "Encomenda")
 
 
-@router.get("/orders", response_model=Page[OrderOut])
+@router.get("/orders", response_model=Page[OrderOut], summary="Listar encomendas a fornecedor")
 def list_orders(
     supplier_id: str | None = None,
     status_: str | None = Query(None, alias="status"),
@@ -146,12 +148,13 @@ def list_orders(
     return Page(items=rows, total=total, page=page, size=size)
 
 
-@router.post("/orders", response_model=OrderOut, status_code=status.HTTP_201_CREATED)
+@router.post("/orders", response_model=OrderOut, status_code=status.HTTP_201_CREATED,
+             summary="Criar encomenda a fornecedor")
 def create_order(data: OrderIn, ctx: CompanyContext = Depends(ORD), db: Session = Depends(get_db)):
     return _commit(db, svc.create_order(db, ctx, data))
 
 
-@router.get("/orders/{oid}", response_model=OrderOut)
+@router.get("/orders/{oid}", response_model=OrderOut, summary="Consultar encomenda")
 def get_order(oid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return _order(db, ctx, oid)
 
@@ -161,7 +164,7 @@ def issue_order(oid: str, ctx: CompanyContext = Depends(ORD), db: Session = Depe
     return _commit(db, svc.issue_order(db, ctx, _order(db, ctx, oid)))
 
 
-@router.post("/orders/{oid}/cancel", response_model=OrderOut)
+@router.post("/orders/{oid}/cancel", response_model=OrderOut, summary="Anular encomenda")
 def cancel_order(oid: str, data: ReasonIn, ctx: CompanyContext = Depends(ORD), db: Session = Depends(get_db)):
     return _commit(db, svc.cancel_order(db, ctx, _order(db, ctx, oid), data.reason))
 
@@ -179,7 +182,7 @@ def _receipt(db, ctx, rid) -> GoodsReceipt:
     return get_in_company(db, GoodsReceipt, rid, ctx.company.id, "Recepção")
 
 
-@router.get("/receipts", response_model=Page[ReceiptOut])
+@router.get("/receipts", response_model=Page[ReceiptOut], summary="Listar recepções de mercadoria")
 def list_receipts(
     order_id: str | None = None,
     status_: str | None = Query(None, alias="status"),
@@ -196,7 +199,7 @@ def list_receipts(
     return Page(items=rows, total=total, page=page, size=size)
 
 
-@router.get("/receipts/{rid}", response_model=ReceiptOut)
+@router.get("/receipts/{rid}", response_model=ReceiptOut, summary="Consultar recepção")
 def get_receipt(rid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return _receipt(db, ctx, rid)
 
@@ -206,7 +209,7 @@ def confirm_receipt(rid: str, ctx: CompanyContext = Depends(RCP), db: Session = 
     return _commit(db, svc.confirm_receipt(db, ctx, _receipt(db, ctx, rid)))
 
 
-@router.post("/receipts/{rid}/cancel", response_model=ReceiptOut)
+@router.post("/receipts/{rid}/cancel", response_model=ReceiptOut, summary="Anular recepção")
 def cancel_receipt(rid: str, data: ReasonIn, ctx: CompanyContext = Depends(RCP), db: Session = Depends(get_db)):
     return _commit(db, svc.cancel_receipt(db, ctx, _receipt(db, ctx, rid), data.reason))
 
@@ -218,7 +221,7 @@ def _invoice(db, ctx, iid) -> PurchaseInvoice:
     return get_in_company(db, PurchaseInvoice, iid, ctx.company.id, "Factura")
 
 
-@router.get("/invoices", response_model=Page[InvoiceOut])
+@router.get("/invoices", response_model=Page[InvoiceOut], summary="Listar facturas de fornecedor")
 def list_invoices(
     supplier_id: str | None = None,
     status_: str | None = Query(None, alias="status"),
@@ -241,7 +244,7 @@ def create_invoice(data: InvoiceIn, ctx: CompanyContext = Depends(INV), db: Sess
     return _commit(db, svc.create_invoice(db, ctx, data))
 
 
-@router.get("/invoices/{iid}", response_model=InvoiceOut)
+@router.get("/invoices/{iid}", response_model=InvoiceOut, summary="Consultar factura de fornecedor")
 def get_invoice(iid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return _invoice(db, ctx, iid)
 
@@ -252,7 +255,7 @@ def validate_invoice(iid: str, ctx: CompanyContext = Depends(INV), db: Session =
     return _commit(db, svc.validate_invoice(db, ctx, _invoice(db, ctx, iid)))
 
 
-@router.post("/invoices/{iid}/cancel", response_model=InvoiceOut)
+@router.post("/invoices/{iid}/cancel", response_model=InvoiceOut, summary="Anular factura de fornecedor")
 def cancel_invoice(iid: str, data: ReasonIn, ctx: CompanyContext = Depends(INV), db: Session = Depends(get_db)):
     return _commit(db, svc.cancel_invoice(db, ctx, _invoice(db, ctx, iid), data.reason))
 
@@ -264,7 +267,7 @@ def _return(db, ctx, rid) -> PurchaseReturn:
     return get_in_company(db, PurchaseReturn, rid, ctx.company.id, "Devolução")
 
 
-@router.get("/returns", response_model=Page[ReturnOut])
+@router.get("/returns", response_model=Page[ReturnOut], summary="Listar devoluções a fornecedor")
 def list_returns(
     supplier_id: str | None = None,
     status_: str | None = Query(None, alias="status"),
@@ -287,7 +290,7 @@ def create_return(data: ReturnIn, ctx: CompanyContext = Depends(RET), db: Sessio
     return _commit(db, svc.create_return(db, ctx, data))
 
 
-@router.get("/returns/{rid}", response_model=ReturnOut)
+@router.get("/returns/{rid}", response_model=ReturnOut, summary="Consultar devolução")
 def get_return(rid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return _return(db, ctx, rid)
 
@@ -298,6 +301,6 @@ def confirm_return(rid: str, ctx: CompanyContext = Depends(RET), db: Session = D
     return _commit(db, svc.confirm_return(db, ctx, _return(db, ctx, rid)))
 
 
-@router.post("/returns/{rid}/cancel", response_model=ReturnOut)
+@router.post("/returns/{rid}/cancel", response_model=ReturnOut, summary="Anular devolução")
 def cancel_return(rid: str, data: ReasonIn, ctx: CompanyContext = Depends(RET), db: Session = Depends(get_db)):
     return _commit(db, svc.cancel_return(db, ctx, _return(db, ctx, rid), data.reason))

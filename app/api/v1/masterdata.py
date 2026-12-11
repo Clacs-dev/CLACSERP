@@ -10,6 +10,7 @@ from app.core.database import get_db
 from app.core.deps import CompanyContext, require_permission
 from app.core.errors import AppError
 from app.models import (
+    Currency,
     Customer,
     CustomerAddress,
     CustomerContact,
@@ -27,6 +28,8 @@ from app.schemas.common import Page
 from app.schemas.masterdata import (
     CategoryIn,
     CategoryOut,
+    CurrencyIn,
+    CurrencyOut,
     CustomerIn,
     CustomerListOut,
     CustomerOut,
@@ -64,14 +67,16 @@ def _audit(db: Session, ctx: CompanyContext, action: str, entity: str, entity_id
 # ---------------------------------------------------------------------------
 # Entidades de configuração simples: listar, criar, substituir.
 # ---------------------------------------------------------------------------
-def _simple_crud(path: str, model, schema_in: type[BaseModel], schema_out, label: str, validate=None):
+def _simple_crud(path: str, model, schema_in: type[BaseModel], schema_out, label: str, validate=None, plural=None):
     entity = model.__tablename__
+    plural = plural or f"{label}s"
 
-    @router.get(f"/{path}", response_model=list[schema_out], name=f"list_{entity}")
+    @router.get(f"/{path}", response_model=list[schema_out], name=f"list_{entity}", summary=f"Listar {plural}")
     def _list(ctx: CompanyContext = Depends(READ_ITEMS), db: Session = Depends(get_db)):
         return db.scalars(select(model).where(model.company_id == ctx.company.id).order_by(model.code)).all()
 
-    @router.post(f"/{path}", response_model=schema_out, status_code=status.HTTP_201_CREATED, name=f"create_{entity}")
+    @router.post(f"/{path}", response_model=schema_out, status_code=status.HTTP_201_CREATED, name=f"create_{entity}",
+                 summary=f"Criar {label}")
     def _create(data: schema_in, ctx: CompanyContext = Depends(WRITE_CONFIG), db: Session = Depends(get_db)):
         ensure_unique_code(db, model, ctx.company.id, data.code, label)
         if validate:
@@ -84,7 +89,8 @@ def _simple_crud(path: str, model, schema_in: type[BaseModel], schema_out, label
         db.commit()
         return obj
 
-    @router.put(f"/{path}/{{obj_id}}", response_model=schema_out, name=f"update_{entity}")
+    @router.put(f"/{path}/{{obj_id}}", response_model=schema_out, name=f"update_{entity}",
+                summary=f"Atualizar {label}")
     def _update(obj_id: str, data: schema_in, ctx: CompanyContext = Depends(WRITE_CONFIG), db: Session = Depends(get_db)):
         obj = get_in_company(db, model, obj_id, ctx.company.id, label)
         ensure_unique_code(db, model, ctx.company.id, data.code, label, exclude_id=obj.id)
@@ -123,10 +129,19 @@ def _validate_salesperson(db: Session, ctx: CompanyContext, data: SalespersonIn,
             raise AppError("users.not_found", "Utilizador não encontrado.", 422, "user_id")
 
 
-_simple_crud("tax-codes", TaxCode, TaxCodeIn, TaxCodeOut, "imposto", _validate_tax)
-_simple_crud("units", Unit, UnitIn, UnitOut, "unidade")
-_simple_crud("item-categories", ItemCategory, CategoryIn, CategoryOut, "categoria", _validate_category)
-_simple_crud("salespersons", Salesperson, SalespersonIn, SalespersonOut, "vendedor", _validate_salesperson)
+def _validate_currency(db: Session, ctx: CompanyContext, data: CurrencyIn, obj: Currency | None):
+    # A moeda base tem de existir e estar sempre activa.
+    if data.code.upper() == (ctx.company.base_currency or "").upper() and data.status != "active":
+        raise AppError("currencies.base_active", "A moeda base da empresa tem de estar activa.", 422, "status")
+
+
+_simple_crud("tax-codes", TaxCode, TaxCodeIn, TaxCodeOut, "imposto", _validate_tax, plural="impostos")
+_simple_crud("currencies", Currency, CurrencyIn, CurrencyOut, "moeda", _validate_currency, plural="moedas")
+_simple_crud("units", Unit, UnitIn, UnitOut, "unidade", plural="unidades")
+_simple_crud("item-categories", ItemCategory, CategoryIn, CategoryOut, "categoria", _validate_category,
+             plural="categorias de artigo")
+_simple_crud("salespersons", Salesperson, SalespersonIn, SalespersonOut, "vendedor", _validate_salesperson,
+             plural="vendedores")
 
 
 # ---------------------------------------------------------------------------
@@ -146,7 +161,7 @@ def _check_item_refs(db: Session, ctx: CompanyContext, values: dict) -> None:
         get_in_company(db, ItemCategory, values["category_id"], cid, "Categoria", "category_id")
 
 
-@router.get("/items", response_model=Page[ItemOut])
+@router.get("/items", response_model=Page[ItemOut], summary="Listar artigos")
 def list_items(
     q: str | None = Query(None, description="Código, descrição ou código de barras"),
     item_type: str | None = None,
@@ -172,12 +187,12 @@ def list_items(
     return Page(items=[ItemOut.build(i) for i in items], total=total, page=page, size=size)
 
 
-@router.get("/items/{item_id}", response_model=ItemOut)
+@router.get("/items/{item_id}", response_model=ItemOut, summary="Consultar artigo")
 def get_item(item_id: str, ctx: CompanyContext = Depends(READ_ITEMS), db: Session = Depends(get_db)):
     return ItemOut.build(get_in_company(db, Item, item_id, ctx.company.id, "Artigo"))
 
 
-@router.post("/items", response_model=ItemOut, status_code=status.HTTP_201_CREATED)
+@router.post("/items", response_model=ItemOut, status_code=status.HTTP_201_CREATED, summary="Criar artigo")
 def create_item(data: ItemIn, ctx: CompanyContext = Depends(WRITE_ITEMS), db: Session = Depends(get_db)):
     ensure_unique_code(db, Item, ctx.company.id, data.code, "artigo")
     values = data.model_dump()
@@ -192,7 +207,7 @@ def create_item(data: ItemIn, ctx: CompanyContext = Depends(WRITE_ITEMS), db: Se
     return ItemOut.build(item)
 
 
-@router.patch("/items/{item_id}", response_model=ItemOut)
+@router.patch("/items/{item_id}", response_model=ItemOut, summary="Editar artigo")
 def update_item(item_id: str, data: ItemUpdate, ctx: CompanyContext = Depends(WRITE_ITEMS), db: Session = Depends(get_db)):
     item = get_in_company(db, Item, item_id, ctx.company.id, "Artigo")
     changes = data.model_dump(exclude_unset=True)
@@ -222,12 +237,13 @@ def _price_lines(db: Session, ctx: CompanyContext, data: PriceListIn) -> list[Pr
     return lines
 
 
-@router.get("/price-lists", response_model=list[PriceListOut])
+@router.get("/price-lists", response_model=list[PriceListOut], summary="Listar listas de preços")
 def list_price_lists(ctx: CompanyContext = Depends(READ_ITEMS), db: Session = Depends(get_db)):
     return db.scalars(select(PriceList).where(PriceList.company_id == ctx.company.id).order_by(PriceList.code)).all()
 
 
-@router.post("/price-lists", response_model=PriceListOut, status_code=status.HTTP_201_CREATED)
+@router.post("/price-lists", response_model=PriceListOut, status_code=status.HTTP_201_CREATED,
+             summary="Criar lista de preços")
 def create_price_list(data: PriceListIn, ctx: CompanyContext = Depends(WRITE_ITEMS), db: Session = Depends(get_db)):
     ensure_unique_code(db, PriceList, ctx.company.id, data.code, "lista de preços")
     pl = PriceList(**data.model_dump(exclude={"prices"}), prices=_price_lines(db, ctx, data),
@@ -240,7 +256,7 @@ def create_price_list(data: PriceListIn, ctx: CompanyContext = Depends(WRITE_ITE
     return pl
 
 
-@router.put("/price-lists/{price_list_id}", response_model=PriceListOut)
+@router.put("/price-lists/{price_list_id}", response_model=PriceListOut, summary="Substituir lista de preços")
 def replace_price_list(price_list_id: str, data: PriceListIn, ctx: CompanyContext = Depends(WRITE_ITEMS), db: Session = Depends(get_db)):
     pl = get_in_company(db, PriceList, price_list_id, ctx.company.id, "Lista de preços")
     ensure_unique_code(db, PriceList, ctx.company.id, data.code, "lista de preços", exclude_id=pl.id)
@@ -276,7 +292,7 @@ def _children(data) -> dict:
     return out
 
 
-@router.get("/customers", response_model=Page[CustomerListOut])
+@router.get("/customers", response_model=Page[CustomerListOut], summary="Listar clientes")
 def list_customers(
     q: str | None = Query(None, description="Código, nome, NIF, email ou telefone"),
     status_: str | None = Query(None, alias="status"),
@@ -299,12 +315,12 @@ def list_customers(
     return Page(items=items, total=total, page=page, size=size)
 
 
-@router.get("/customers/{customer_id}", response_model=CustomerOut)
+@router.get("/customers/{customer_id}", response_model=CustomerOut, summary="Consultar cliente")
 def get_customer(customer_id: str, ctx: CompanyContext = Depends(READ_CUSTOMERS), db: Session = Depends(get_db)):
     return get_in_company(db, Customer, customer_id, ctx.company.id, "Cliente")
 
 
-@router.post("/customers", response_model=CustomerOut, status_code=status.HTTP_201_CREATED)
+@router.post("/customers", response_model=CustomerOut, status_code=status.HTTP_201_CREATED, summary="Criar cliente")
 def create_customer(data: CustomerIn, ctx: CompanyContext = Depends(WRITE_CUSTOMERS), db: Session = Depends(get_db)):
     ensure_unique_code(db, Customer, ctx.company.id, data.code, "cliente")
     values = data.model_dump(exclude={"contacts", "addresses"})
@@ -318,7 +334,7 @@ def create_customer(data: CustomerIn, ctx: CompanyContext = Depends(WRITE_CUSTOM
     return customer
 
 
-@router.patch("/customers/{customer_id}", response_model=CustomerOut)
+@router.patch("/customers/{customer_id}", response_model=CustomerOut, summary="Editar cliente")
 def update_customer(customer_id: str, data: CustomerUpdate, ctx: CompanyContext = Depends(WRITE_CUSTOMERS), db: Session = Depends(get_db)):
     customer = get_in_company(db, Customer, customer_id, ctx.company.id, "Cliente")
     changes = data.model_dump(exclude_unset=True, exclude={"contacts", "addresses"})

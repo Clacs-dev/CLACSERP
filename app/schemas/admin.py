@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
+from app.core.catalog import DocumentTypeCode
 from app.schemas.common import ORMModel
 
 CodeStr = Annotated[str, Field(min_length=1, max_length=30, pattern=r"^[A-Za-z0-9_\-]+$")]
@@ -62,8 +63,11 @@ class CompanyUpdate(BaseModel):
     nif: str | None = Field(default=None, max_length=30)
     address: str | None = Field(default=None, max_length=300)
     city: str | None = Field(default=None, max_length=100)
+    country: str | None = Field(default=None, min_length=2, max_length=2)
     email: EmailStr | None = None
     phone: str | None = Field(default=None, max_length=50)
+    # Alterável só enquanto a empresa não tiver movimentos (realinha o exercício corrente).
+    fiscal_year_start_month: int | None = Field(default=None, ge=1, le=12)
     max_discount_pct: Decimal | None = Field(default=None, ge=0, le=100)
     payment_approval_limit: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
     status: Literal["active", "suspended"] | None = None
@@ -156,14 +160,62 @@ class AssignmentCreate(BaseModel):
     role_id: str
 
 
+class UserInvite(BaseModel):
+    """Convidar um utilizador: cria-o em estado `invited`, sem senha, e envia o link por email."""
+    email: EmailStr
+    full_name: str = Field(min_length=2, max_length=200)
+    is_tenant_admin: bool = False
+    assignments: list[AssignmentCreate] = Field(default_factory=list)
+
+
+class InviteOut(BaseModel):
+    user: UserDetailOut
+    email_sent: bool
+    # Só quando o SMTP não está configurado (desenvolvimento): token para construir o link.
+    invite_token: str | None = None
+
+
+class AcceptInvite(BaseModel):
+    token: str
+    password: str = Field(min_length=8, max_length=72)
+
+
+class ForgotPassword(BaseModel):
+    email: EmailStr
+
+
+class ResetPassword(BaseModel):
+    token: str
+    password: str = Field(min_length=8, max_length=72)
+
+
+class MessageOut(BaseModel):
+    message: str
+    # Só quando o SMTP não está configurado (desenvolvimento): token para testes.
+    reset_token: str | None = None
+
+
 # ---------- Séries ----------
 class SeriesCreate(BaseModel):
-    doc_type: str = Field(min_length=1, max_length=10)
-    code: str = Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9]+$")
-    fiscal_year: int = Field(ge=2000, le=2100)
+    doc_type: DocumentTypeCode = Field(description="Tipo de documento (obrigatório; ver GET /document-types)")
+    code: str = Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9]+$",
+                      description="Prefixo da série (ex.: A). Compõe o número: «FT A2026/15».")
+    fiscal_year: int = Field(ge=2000, le=2100, description="Exercício (ano) a que a série pertence")
+    description: str | None = Field(default=None, max_length=200, description="Descrição livre da série")
+    next_number: int = Field(default=1, ge=1, description="Primeiro número a emitir (por defeito 1)")
+    is_default: bool = Field(default=False, description="Série por defeito para este tipo e exercício")
+
+    @field_validator("doc_type", mode="before")
+    @classmethod
+    def _upper_doc_type(cls, v):
+        return v.upper() if isinstance(v, str) else v
+
+
+class SeriesUpdate(BaseModel):
     description: str | None = Field(default=None, max_length=200)
-    next_number: int = Field(default=1, ge=1)
-    is_default: bool = False
+    is_default: bool | None = None
+    # Só pode avançar (reservar/saltar números), nunca recuar, para não reutilizar numeração.
+    next_number: int | None = Field(default=None, ge=1)
 
 
 class SeriesOut(ORMModel):
@@ -171,6 +223,7 @@ class SeriesOut(ORMModel):
     doc_type: str
     code: str
     fiscal_year: int
+    fiscal_year_id: str | None
     description: str | None
     next_number: int
     is_default: bool

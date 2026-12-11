@@ -48,14 +48,14 @@ COUNT_WRITE = require_permission("inventory.counts.write")
 # ---------------------------------------------------------------------------
 # Armazéns
 # ---------------------------------------------------------------------------
-@router.get("/warehouses", response_model=list[WarehouseOut])
+@router.get("/warehouses", response_model=list[WarehouseOut], summary="Listar armazéns")
 def list_warehouses(ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return db.scalars(
         select(Warehouse).where(Warehouse.company_id == ctx.company.id).order_by(Warehouse.code)
     ).all()
 
 
-@router.post("/warehouses", response_model=WarehouseOut, status_code=status.HTTP_201_CREATED)
+@router.post("/warehouses", response_model=WarehouseOut, status_code=status.HTTP_201_CREATED, summary="Criar armazém")
 def create_warehouse(data: WarehouseIn, ctx: CompanyContext = Depends(WH_WRITE), db: Session = Depends(get_db)):
     ensure_unique_code(db, Warehouse, ctx.company.id, data.code, "armazém")
     if data.is_default:
@@ -70,7 +70,7 @@ def create_warehouse(data: WarehouseIn, ctx: CompanyContext = Depends(WH_WRITE),
     return wh
 
 
-@router.patch("/warehouses/{warehouse_id}", response_model=WarehouseOut)
+@router.patch("/warehouses/{warehouse_id}", response_model=WarehouseOut, summary="Editar armazém")
 def update_warehouse(warehouse_id: str, data: WarehouseIn, ctx: CompanyContext = Depends(WH_WRITE), db: Session = Depends(get_db)):
     wh = get_in_company(db, Warehouse, warehouse_id, ctx.company.id, "Armazém")
     ensure_unique_code(db, Warehouse, ctx.company.id, data.code, "armazém", exclude_id=wh.id)
@@ -157,7 +157,7 @@ def _movement(db: Session, ctx: CompanyContext, mov_id: str) -> StockMovement:
     return get_in_company(db, StockMovement, mov_id, ctx.company.id, "Movimento")
 
 
-@router.get("/movements", response_model=Page[MovementOut])
+@router.get("/movements", response_model=Page[MovementOut], summary="Listar movimentos de stock")
 def list_movements(
     warehouse_id: str | None = None,
     movement_type: str | None = None,
@@ -181,7 +181,7 @@ def list_movements(
     return Page(items=items, total=total, page=page, size=size)
 
 
-@router.get("/movements/{mov_id}", response_model=MovementOut)
+@router.get("/movements/{mov_id}", response_model=MovementOut, summary="Consultar movimento")
 def get_movement(mov_id: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return _movement(db, ctx, mov_id)
 
@@ -219,7 +219,7 @@ def _transfer(db: Session, ctx: CompanyContext, tid: str) -> StockTransfer:
     return get_in_company(db, StockTransfer, tid, ctx.company.id, "Transferência")
 
 
-@router.get("/transfers", response_model=Page[TransferOut])
+@router.get("/transfers", response_model=Page[TransferOut], summary="Listar transferências")
 def list_transfers(
     status_: str | None = Query(None, alias="status"),
     page: int = Query(1, ge=1),
@@ -237,7 +237,7 @@ def list_transfers(
     return Page(items=items, total=total, page=page, size=size)
 
 
-@router.get("/transfers/{tid}", response_model=TransferOut)
+@router.get("/transfers/{tid}", response_model=TransferOut, summary="Consultar transferência")
 def get_transfer(tid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return _transfer(db, ctx, tid)
 
@@ -279,7 +279,7 @@ def cancel_transfer(tid: str, data: ReasonIn, ctx: CompanyContext = Depends(TRF_
 # ---------------------------------------------------------------------------
 # Reservas
 # ---------------------------------------------------------------------------
-@router.get("/reservations", response_model=list[ReservationOut])
+@router.get("/reservations", response_model=list[ReservationOut], summary="Listar reservas de stock")
 def list_reservations(
     status_: str | None = Query("active", alias="status"),
     item_id: str | None = None,
@@ -301,7 +301,7 @@ def _count(db: Session, ctx: CompanyContext, cid: str) -> PhysicalCount:
     return get_in_company(db, PhysicalCount, cid, ctx.company.id, "Contagem")
 
 
-@router.get("/counts", response_model=Page[CountOut])
+@router.get("/counts", response_model=Page[CountOut], summary="Listar contagens de inventário")
 def list_counts(
     status_: str | None = Query(None, alias="status"),
     page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
@@ -315,7 +315,7 @@ def list_counts(
     return Page(items=rows, total=total, page=page, size=size)
 
 
-@router.get("/counts/{cid}", response_model=CountOut)
+@router.get("/counts/{cid}", response_model=CountOut, summary="Consultar contagem")
 def get_count(cid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return _count(db, ctx, cid)
 
@@ -346,7 +346,7 @@ def approve_count(cid: str, ctx: CompanyContext = Depends(COUNT_WRITE), db: Sess
     return count
 
 
-@router.post("/counts/{cid}/cancel", response_model=CountOut)
+@router.post("/counts/{cid}/cancel", response_model=CountOut, summary="Anular contagem")
 def cancel_count(cid: str, data: ReasonIn, ctx: CompanyContext = Depends(COUNT_WRITE), db: Session = Depends(get_db)):
     count = svc.cancel_count(db, ctx, _count(db, ctx, cid), data.reason)
     db.commit()

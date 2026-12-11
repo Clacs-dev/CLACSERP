@@ -8,6 +8,23 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin
 
 
+class Currency(IdMixin, TimestampMixin, CompanyMixin, Base):
+    """Moeda da empresa (ISO 4217). `decimal_places` define o arredondamento dos montantes nessa moeda
+    (ex.: AOA/USD/EUR = 2, JPY = 0, KWD = 3). A moeda base da empresa é `Company.base_currency`."""
+
+    __tablename__ = "currencies"
+    __table_args__ = (
+        UniqueConstraint("company_id", "code"),
+        CheckConstraint("decimal_places BETWEEN 0 AND 4", name="decimal_places"),
+    )
+
+    code: Mapped[str] = mapped_column(String(3), nullable=False)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    symbol: Mapped[str | None] = mapped_column(String(8))
+    decimal_places: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)  # active | inactive
+
+
 class TaxCode(IdMixin, TimestampMixin, CompanyMixin, Base):
     """Código de imposto. Taxa 0 exige código e motivo de isenção. Sujeito a validação fiscal (§18.2)."""
 

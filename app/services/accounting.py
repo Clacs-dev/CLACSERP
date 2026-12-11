@@ -20,6 +20,7 @@ from app.models import (
     AccountingPeriod,
     AccountMapping,
     DomainEvent,
+    FiscalYear,
     Journal,
     JournalEntry,
     JournalEntryLine,
@@ -49,6 +50,14 @@ def _log(db, ctx, action, entity, entity_id, changes=None, reason=None):
                  company_id=ctx.company.id, user_id=ctx.user.id, changes=changes, reason=reason)
 
 
+def _fiscal_year_open(db: Session, period: AccountingPeriod) -> bool:
+    """O exercício é autoritativo: um período só está aberto se o seu exercício também estiver."""
+    if period.fiscal_year_id is None:
+        return True
+    fy = db.get(FiscalYear, period.fiscal_year_id)
+    return fy is None or fy.status == "open"
+
+
 def _open_period(db: Session, ctx: CompanyContext, on: date) -> AccountingPeriod:
     period = db.scalar(select(AccountingPeriod).where(
         AccountingPeriod.company_id == ctx.company.id, AccountingPeriod.start_date <= on, AccountingPeriod.end_date >= on))
@@ -56,6 +65,8 @@ def _open_period(db: Session, ctx: CompanyContext, on: date) -> AccountingPeriod
         raise AppError("accounting.no_period", f"Não há período contabilístico para {on.isoformat()}.", 422, "entry_date")
     if period.status != "open":
         raise AppError("accounting.period_closed", f"O período {period.code} está fechado.", 409, "entry_date")
+    if not _fiscal_year_open(db, period):
+        raise AppError("accounting.fiscal_year_closed", "O exercício desse período está fechado.", 409, "entry_date")
     return period
 
 
@@ -215,8 +226,8 @@ def sync(db: Session, ctx: CompanyContext) -> int:
         period = db.scalar(select(AccountingPeriod).where(
             AccountingPeriod.company_id == ctx.company.id,
             AccountingPeriod.start_date <= on, AccountingPeriod.end_date >= on))
-        if period is None or period.status != "open":
-            continue  # sem período aberto: fica para quando o período existir/abrir
+        if period is None or period.status != "open" or not _fiscal_year_open(db, period):
+            continue  # sem período/exercício aberto: fica para quando abrir
         entry = _auto_entry(db, ctx, ev, m)
         if entry is None:
             continue

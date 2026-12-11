@@ -4,7 +4,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
-from app.models import DocumentSeries
+from app.models import DocumentSeries, FiscalYear
 
 
 @dataclass(frozen=True)
@@ -16,6 +16,19 @@ class AllocatedNumber:
 
 def format_number(doc_type: str, code: str, fiscal_year: int, number: int) -> str:
     return f"{doc_type} {code}{fiscal_year}/{number}"
+
+
+def resolve_fiscal_year(db: Session, company_id: str, year: int) -> FiscalYear | None:
+    """Exercício concreto correspondente ao ano (se já tiver sido criado)."""
+    return db.scalar(select(FiscalYear).where(
+        FiscalYear.company_id == company_id, FiscalYear.code == str(year)))
+
+
+def assert_year_open(fy: FiscalYear | None) -> None:
+    """A série só numera/abre se o exercício concreto (quando existe) estiver aberto."""
+    if fy is not None and fy.status != "open":
+        raise AppError("series.fiscal_year_closed",
+                       f"O exercício {fy.code} está fechado; não é possível numerar nem abrir séries.", 409)
 
 
 def ensure_series(db: Session, company_id: str, tenant_id: str, doc_type: str, fiscal_year: int, code: str = "A") -> str:
@@ -33,9 +46,11 @@ def ensure_series(db: Session, company_id: str, tenant_id: str, doc_type: str, f
     )
     if series_id:
         return series_id
+    fy = resolve_fiscal_year(db, company_id, fiscal_year)
+    assert_year_open(fy)
     series = DocumentSeries(
         tenant_id=tenant_id, company_id=company_id, doc_type=doc_type, code=code,
-        fiscal_year=fiscal_year, is_default=True,
+        fiscal_year=fiscal_year, fiscal_year_id=fy.id if fy else None, is_default=True,
     )
     db.add(series)
     db.flush()
@@ -48,6 +63,17 @@ def allocate_number(db: Session, series_id: str, company_id: str) -> AllocatedNu
     Corre dentro da transacção do documento que o usa: se essa transacção falhar, o número
     não é consumido, por isso a numeração não tem buracos nem duplicados (§13.3).
     """
+    # O exercício concreto é autoritativo: se estiver fechado, não se numera (antes de consumir número).
+    meta = db.execute(
+        select(DocumentSeries.fiscal_year, DocumentSeries.fiscal_year_id)
+        .where(DocumentSeries.id == series_id, DocumentSeries.company_id == company_id)
+    ).one_or_none()
+    if meta is not None:
+        fy = db.get(FiscalYear, meta.fiscal_year_id) if meta.fiscal_year_id else None
+        if fy is None:
+            fy = resolve_fiscal_year(db, company_id, meta.fiscal_year)
+        assert_year_open(fy)
+
     row = db.execute(
         update(DocumentSeries)
         .where(

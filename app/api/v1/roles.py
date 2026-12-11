@@ -27,17 +27,17 @@ def _get_role(db: Session, role_id: str, tenant_id: str) -> Role:
     return role
 
 
-@router.get("/permissions", response_model=list[PermissionOut])
+@router.get("/permissions", response_model=list[PermissionOut], summary="Listar permissões do sistema")
 def list_permissions(_: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return db.scalars(select(Permission).order_by(Permission.code)).all()
 
 
-@router.get("/roles", response_model=list[RoleOut])
+@router.get("/roles", response_model=list[RoleOut], summary="Listar perfis")
 def list_roles(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     return db.scalars(select(Role).where(Role.tenant_id == user.tenant_id).order_by(Role.name)).all()
 
 
-@router.post("/roles", response_model=RoleOut, status_code=status.HTTP_201_CREATED)
+@router.post("/roles", response_model=RoleOut, status_code=status.HTTP_201_CREATED, summary="Criar perfil")
 def create_role(data: RoleCreate, admin: User = Depends(require_tenant_admin), db: Session = Depends(get_db)):
     if db.scalar(select(Role.id).where(Role.tenant_id == admin.tenant_id, Role.code == data.code)):
         raise AppError("role.duplicate_code", "Já existe um perfil com este código.", 409, "code")
@@ -55,7 +55,7 @@ def create_role(data: RoleCreate, admin: User = Depends(require_tenant_admin), d
     return role
 
 
-@router.patch("/roles/{role_id}", response_model=RoleOut)
+@router.patch("/roles/{role_id}", response_model=RoleOut, summary="Editar perfil (nome, descrição, permissões)")
 def update_role(
     role_id: str, data: RoleUpdate, admin: User = Depends(require_tenant_admin), db: Session = Depends(get_db)
 ):

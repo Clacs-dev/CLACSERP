@@ -13,11 +13,11 @@ com profissionais (contabilista/fiscalista) em Angola; cada fase tem sub-itens d
 
 | Área | Endpoints (`/api/v1`) |
 |---|---|
-| Autenticação (JWT) | `POST /auth/token`, `POST /auth/refresh`, `GET /auth/me` |
-| Empresas | `GET/POST /companies`, `GET/PATCH /companies/current` |
-| Utilizadores e acessos | `GET/POST /users`, `GET/PATCH /users/{id}`, `POST/DELETE /users/{id}/assignments` |
+| Autenticação (JWT) | `POST /auth/token`, `POST /auth/refresh`, `GET /auth/me`, `POST /auth/accept-invite`, `POST /auth/forgot-password`, `POST /auth/reset-password` |
+| Empresas | `GET/POST /companies`, `GET/PATCH /companies/current`, `PATCH /companies/{id}` |
+| Utilizadores e acessos | `GET/POST /users`, `POST /users/invite`, `GET/PATCH /users/{id}`, `POST/DELETE /users/{id}/assignments` |
 | Perfis e permissões | `GET /permissions`, `GET/POST /roles`, `PATCH /roles/{id}` |
-| Séries documentais | `GET /document-types`, `GET/POST /series`, `POST /series/{id}/close` |
+| Séries documentais | `GET /document-types`, `GET/POST /series`, `PATCH /series/{id}`, `POST /series/{id}/close` |
 | Auditoria | `GET /audit-logs` |
 | Sistema | `GET /health` |
 
@@ -127,10 +127,12 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 
 | Área | Endpoints (`/api/v1`) |
 |---|---|
+| Moedas | `GET/POST /currencies`, `PUT /currencies/{id}` |
 | Taxas de câmbio | `GET/POST /exchange-rates`, `DELETE /exchange-rates/{id}` |
 | Conversão | `GET /exchange-rates/convert?amount=&currency=&on=` |
 
-- Cada empresa tem uma **moeda base** (`Company.base_currency`, por defeito AOA). Uma taxa regista `1 unidade de <moeda> = <rate>` em moeda base, numa data; a mesma moeda+data **atualiza** em vez de duplicar. Permissões `exchange.rates.read` / `exchange.rates.write`.
+- **Moeda (entidade):** cada empresa tem um registo de moedas (`código` ISO 4217, `nome`, `símbolo`, `casas_decimais`, `estado`) — semeado com AOA/USD/EUR (2 casas) mais a moeda base. As `casas_decimais` definem o arredondamento dos montantes nessa moeda (ex.: JPY = 0, KWD = 3). Uma taxa de câmbio só se regista para uma moeda **registada e activa**; a moeda base tem de estar sempre activa.
+- Cada empresa tem uma **moeda base** (`Company.base_currency`, por defeito AOA). Uma taxa regista `1 unidade de <moeda> = <rate>` em moeda base, numa data; a mesma moeda+data **atualiza** em vez de duplicar. Permissões `exchange.rates.read` / `exchange.rates.write`; as moedas usam `masterdata.items.read` (ler) e `masterdata.config.write` (escrever).
 - A **conversão** usa a taxa mais recente com data ≤ data pedida; a moeda base vale 1; sem taxa disponível devolve `422`.
 - `GET /accounts/aging?in_base=true` devolve o **mapa de dívidas consolidado na moeda base** — cada saldo é convertido pela taxa da data do documento (exige taxa registada para cada moeda estrangeira).
 
@@ -159,6 +161,7 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 |---|---|
 | Plano de contas | `GET/POST /accounting/accounts`, `PATCH .../{id}` |
 | Diários | `GET/POST /accounting/journals` |
+| Exercícios | `GET/POST /accounting/fiscal-years`, `GET .../{id}/periods`, `POST .../close`, `.../reopen` |
 | Períodos | `GET/POST /accounting/periods`, `POST .../close`, `.../reopen` |
 | Mapeamento de contas | `GET/PUT /accounting/mapping` |
 | Lançamentos | `GET/POST /accounting/entries`, `POST .../post`, `.../cancel` |
@@ -166,8 +169,9 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 | Relatórios | `GET /accounting/trial-balance`, `GET /accounting/financial-statements` |
 
 **Como funciona:**
-- **Partida dobrada:** cada lançamento tem de ter débitos = créditos, contas de movimento activas e período **aberto**; só os lançamentos *efectuados* (posted) entram no balancete.
-- Cada empresa nasce com um **plano de contas, diários, período do ano e mapeamento** por defeito (seed), para o módulo funcionar logo — a rever pelo contabilista.
+- **Exercício económico (entidade concreta):** `POST /accounting/fiscal-years {year}` cria o exercício (código = ano, datas conforme o mês de início do exercício da empresa) e **gera automaticamente os 12 períodos mensais**. O exercício é **autoritativo**: fechá-lo (`.../close`) fecha os seus períodos e **bloqueia novos lançamentos** nesse ano — mesmo que um período seja reaberto isoladamente, enquanto o exercício estiver fechado o lançamento é recusado (`accounting.fiscal_year_closed`); `.../reopen` reverte. Ao criar o exercício, um período avulso sobreposto sem lançamentos (ex.: o anual do arranque) é substituído; com lançamentos, a operação pára e pede associação manual.
+- **Partida dobrada:** cada lançamento tem de ter débitos = créditos, contas de movimento activas e período **aberto** (de um exercício aberto); só os lançamentos *efectuados* (posted) entram no balancete.
+- Cada empresa nasce com um **plano de contas, diários, mapeamento e o exercício concreto do ano corrente** (com os 12 períodos mensais) por defeito (seed), para o módulo funcionar logo — a rever pelo contabilista. Exercícios de anos futuros criam-se com `POST /accounting/fiscal-years`.
 - **`POST /accounting/sync`** lança automaticamente as facturas ainda não contabilizadas, pelo mapeamento: factura de venda → Dr Clientes / Cr Vendas / Cr IVA a pagar; nota de crédito → o inverso; factura de fornecedor → Dr Compras / Dr IVA a recuperar / Cr Fornecedores; devolução a fornecedor → o inverso da compra; recebimentos/pagamentos → caixa/banco ↔ cliente/fornecedor. É um consumidor independente do outbox (marca os eventos já lançados), por isso é idempotente.
 - **`GET /accounting/financial-statements`** devolve a **Demonstração de Resultados** (proveitos − custos do período → resultado líquido) e o **Balanço** (activo, passivo, capital próprio e resultado do exercício acumulado até à data), a partir das naturezas das contas; inclui `balanced` (activo = passivo + capital + resultado). Aceita `date_from`/`date_to`.
 
@@ -228,7 +232,9 @@ Documentação interactiva: `http://localhost:8000/docs`.
 - **Empresa activa** é indicada em cada pedido pelo cabeçalho `X-Company-Id`. O backend valida o acesso e as permissões em cada endpoint.
 - **Sessão (JWT):** `POST /auth/token` (username = email) devolve um **access token** (curto, 60 min) e um **refresh token** (longo, 14 dias). Os pedidos usam `Authorization: Bearer <access token>`; quando este expira, `POST /auth/refresh` troca o refresh token por um novo par (rotação). O refresh token não é aceite como *bearer* e o access token não é aceite em `/auth/refresh`. Validades configuráveis por `ACCESS_TOKEN_EXPIRE_MINUTES` e `REFRESH_TOKEN_EXPIRE_DAYS`.
 - **Administrador da organização** (`is_tenant_admin`) gere empresas, utilizadores e perfis. Os restantes utilizadores recebem **perfis por empresa** (`company_admin`, `auditor`, ou perfis próprios).
-- **Séries**: numeração atómica por empresa, tipo documental e exercício (`app/services/series.py`). Formato: `FT A2026/15`. Uma série fechada deixa de numerar.
+- **Empresa (CRUD):** criar (`POST /companies`), editar a empresa activa (`PATCH /companies/current`) ou qualquer empresa da organização (`PATCH /companies/{id}`, só admin da organização), e **activar/suspender** (`status`, só admin da organização — uma empresa suspensa é bloqueada no acesso, `company.suspended`). A **moeda base** fica fixa após a criação; o **país** e o **mês de início do exercício** só se podem alterar enquanto não houver movimentos (`company.has_movements`), e alterar o mês **realinha o exercício corrente** (datas e 12 períodos).
+- **Utilizador (ciclo de vida):** um utilizador tem nome, email (= login), uma ou mais empresas com perfil, estado (`active` / `invited` / `blocked`) e autenticação por senha + JWT. Pode ser **criado** diretamente com senha (`POST /users`) ou **convidado** (`POST /users/invite`): o convite cria-o em estado `invited` (sem senha utilizável), opcionalmente já com empresas/perfis, e envia um **link por email** para o próprio definir a senha (`POST /auth/accept-invite`), que o passa a `active`. **Activar/bloquear** faz-se em `PATCH /users/{id} {status}` (com proteção anti-auto-bloqueio); **redefinir acesso** em `PATCH /users/{id} {password}` (pelo admin) ou pelo próprio via `POST /auth/forgot-password` → `POST /auth/reset-password`. Um utilizador `invited` ou `blocked` não inicia sessão. O envio de email usa **SMTP** (variáveis `SMTP_*`); sem SMTP configurado, o email não é enviado e, em desenvolvimento, o token é devolvido na resposta para testes (nunca em produção).
+- **Séries**: numeração atómica por empresa, tipo documental e exercício (`app/services/series.py`). Formato: `FT A2026/15`. Uma série fechada deixa de numerar. A série liga-se ao **exercício concreto** (`fiscal_year_id`): se o exercício estiver fechado, não se abre nova série nem se numera (`series.fiscal_year_closed`). Ao criar o exercício, as séries já existentes desse ano ficam ligadas automaticamente. `PATCH /series/{id}` edita a descrição, define a série **por defeito** (repõe as restantes do tipo/exercício) e ajusta o **próximo número** — que só pode **avançar** (reservar/saltar), nunca recuar, para não reutilizar numeração. Série fechada não é editável. **Formato do número ainda simplificado — conformidade AGT por validar (§18.2).**
 - **Auditoria**: cada operação grava quem, o quê, quando, valores anteriores/novos, IP e `correlation_id` na mesma transacção.
 - **Erros** têm sempre o formato `{"error": {"code", "message", "field", "correlation_id"}}`.
 - **Dinheiro**: usar `DecimalType` (`app/models/base.py`), nunca `Float`.

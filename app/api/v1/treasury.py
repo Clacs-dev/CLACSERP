@@ -41,23 +41,24 @@ def _commit(db, obj):
 # ---------------------------------------------------------------------------
 # Contas e posição
 # ---------------------------------------------------------------------------
-@router.get("/accounts", response_model=list[AccountOut])
+@router.get("/accounts", response_model=list[AccountOut], summary="Listar contas de tesouraria")
 def list_accounts(ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return db.scalars(select(TreasuryAccount).where(TreasuryAccount.company_id == ctx.company.id)
                       .order_by(TreasuryAccount.code)).all()
 
 
-@router.post("/accounts", response_model=AccountOut, status_code=status.HTTP_201_CREATED)
+@router.post("/accounts", response_model=AccountOut, status_code=status.HTTP_201_CREATED,
+             summary="Criar conta de tesouraria (banco/caixa)")
 def create_account(data: AccountIn, ctx: CompanyContext = Depends(ACC), db: Session = Depends(get_db)):
     return _commit(db, svc.create_account(db, ctx, data))
 
 
-@router.get("/accounts/{account_id}", response_model=AccountOut)
+@router.get("/accounts/{account_id}", response_model=AccountOut, summary="Consultar conta de tesouraria")
 def get_account(account_id: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return get_in_company(db, TreasuryAccount, account_id, ctx.company.id, "Conta de tesouraria")
 
 
-@router.patch("/accounts/{account_id}", response_model=AccountOut)
+@router.patch("/accounts/{account_id}", response_model=AccountOut, summary="Editar conta de tesouraria")
 def update_account(account_id: str, data: AccountIn, ctx: CompanyContext = Depends(ACC), db: Session = Depends(get_db)):
     account = get_in_company(db, TreasuryAccount, account_id, ctx.company.id, "Conta de tesouraria")
     return _commit(db, svc.update_account(db, ctx, account, data))
@@ -81,7 +82,7 @@ def _mov(db, ctx, mid) -> TreasuryMovement:
     return get_in_company(db, TreasuryMovement, mid, ctx.company.id, "Movimento")
 
 
-@router.get("/movements", response_model=Page[MovementOut])
+@router.get("/movements", response_model=Page[MovementOut], summary="Listar movimentos de tesouraria")
 def list_movements(
     account_id: str | None = None,
     status_: str | None = Query(None, alias="status"),
@@ -99,7 +100,7 @@ def list_movements(
     return Page(items=rows, total=total, page=page, size=size)
 
 
-@router.get("/movements/{mid}", response_model=MovementOut)
+@router.get("/movements/{mid}", response_model=MovementOut, summary="Consultar movimento de tesouraria")
 def get_movement(mid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return _mov(db, ctx, mid)
 
@@ -120,7 +121,7 @@ def reconcile_movement(mid: str, ctx: CompanyContext = Depends(MOV), db: Session
     return _commit(db, svc.reconcile_movement(db, ctx, _mov(db, ctx, mid)))
 
 
-@router.post("/movements/{mid}/cancel", response_model=MovementOut)
+@router.post("/movements/{mid}/cancel", response_model=MovementOut, summary="Anular movimento de tesouraria")
 def cancel_movement(mid: str, data: ReasonIn, ctx: CompanyContext = Depends(MOV), db: Session = Depends(get_db)):
     return _commit(db, svc.cancel_movement(db, ctx, _mov(db, ctx, mid), data.reason))
 
@@ -132,7 +133,7 @@ def _trf(db, ctx, tid) -> TreasuryTransfer:
     return get_in_company(db, TreasuryTransfer, tid, ctx.company.id, "Transferência")
 
 
-@router.get("/transfers", response_model=Page[TransferOut])
+@router.get("/transfers", response_model=Page[TransferOut], summary="Listar transferências internas")
 def list_transfers(
     status_: str | None = Query(None, alias="status"),
     page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
@@ -146,12 +147,13 @@ def list_transfers(
     return Page(items=rows, total=total, page=page, size=size)
 
 
-@router.get("/transfers/{tid}", response_model=TransferOut)
+@router.get("/transfers/{tid}", response_model=TransferOut, summary="Consultar transferência interna")
 def get_transfer(tid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return _trf(db, ctx, tid)
 
 
-@router.post("/transfers", response_model=TransferOut, status_code=status.HTTP_201_CREATED)
+@router.post("/transfers", response_model=TransferOut, status_code=status.HTTP_201_CREATED,
+             summary="Criar transferência interna")
 def create_transfer(data: TransferIn, ctx: CompanyContext = Depends(TRF), db: Session = Depends(get_db)):
     return _commit(db, svc.create_transfer(db, ctx, data))
 
@@ -161,6 +163,6 @@ def execute_transfer(tid: str, ctx: CompanyContext = Depends(TRF), db: Session =
     return _commit(db, svc.execute_transfer(db, ctx, _trf(db, ctx, tid)))
 
 
-@router.post("/transfers/{tid}/cancel", response_model=TransferOut)
+@router.post("/transfers/{tid}/cancel", response_model=TransferOut, summary="Anular transferência interna")
 def cancel_transfer(tid: str, data: ReasonIn, ctx: CompanyContext = Depends(TRF), db: Session = Depends(get_db)):
     return _commit(db, svc.cancel_transfer(db, ctx, _trf(db, ctx, tid), data.reason))

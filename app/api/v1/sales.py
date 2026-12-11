@@ -50,7 +50,7 @@ def document_types(_: CompanyContext = Depends(READ)):
     return {k: {"name": v.name, "fiscal": v.fiscal, "targets": list(v.targets)} for k, v in SALES_DOC_TYPES.items()}
 
 
-@router.get("/documents", response_model=Page[SalesDocumentSummaryOut])
+@router.get("/documents", response_model=Page[SalesDocumentSummaryOut], summary="Listar documentos de venda")
 def list_documents(
     doc_type: str | None = None,
     status_: str | None = Query(None, alias="status"),
@@ -86,7 +86,7 @@ def list_documents(
     return Page(items=docs, total=total, page=page, size=size)
 
 
-@router.get("/documents/{doc_id}", response_model=SalesDocumentOut)
+@router.get("/documents/{doc_id}", response_model=SalesDocumentOut, summary="Consultar documento de venda")
 def get_document(doc_id: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return SalesDocumentOut.build(_doc(db, ctx, doc_id))
 
@@ -121,7 +121,8 @@ def issue_document(doc_id: str, ctx: CompanyContext = Depends(ISSUE), db: Sessio
     return _out(db, svc.issue(db, ctx, _doc(db, ctx, doc_id)))
 
 
-@router.post("/documents/{doc_id}/approve", response_model=SalesDocumentOut)
+@router.post("/documents/{doc_id}/approve", response_model=SalesDocumentOut,
+             summary="Aprovar documento (desconto acima do limite)")
 def approve_document(doc_id: str, ctx: CompanyContext = Depends(APPROVE), db: Session = Depends(get_db)):
     return _out(db, svc.approve(db, ctx, _doc(db, ctx, doc_id)))
 
@@ -151,7 +152,7 @@ def cancel_document(doc_id: str, data: ReasonIn, ctx: CompanyContext = Depends(C
 # ---------------------------------------------------------------------------
 # Relatório (§4.7): documentos fiscais emitidos, na moeda base, NC a subtrair.
 # ---------------------------------------------------------------------------
-@router.get("/reports/summary", response_model=SalesReportOut)
+@router.get("/reports/summary", response_model=SalesReportOut, summary="Resumo de vendas")
 def sales_summary(
     date_from: date,
     date_to: date,

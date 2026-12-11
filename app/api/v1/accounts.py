@@ -124,7 +124,7 @@ def aging(as_of: date | None = None, kind: str = Query("receivable"),
     return [AgingRowOut(**row) for row in svc.aging(db, ctx, as_of, kind, in_base)]
 
 
-@router.get("/reminders", response_model=Page[ReminderOut])
+@router.get("/reminders", response_model=Page[ReminderOut], summary="Listar lembretes de dívida")
 def list_reminders(
     status_: str | None = Query(None, alias="status"),
     customer_id: str | None = None,
@@ -163,7 +163,7 @@ def mark_reminder_sent(rid: str, ctx: CompanyContext = Depends(COLLECTIONS), db:
     return r
 
 
-@router.post("/reminders/{rid}/cancel", response_model=ReminderOut)
+@router.post("/reminders/{rid}/cancel", response_model=ReminderOut, summary="Anular lembrete")
 def cancel_reminder(rid: str, ctx: CompanyContext = Depends(COLLECTIONS), db: Session = Depends(get_db)):
     r = svc.cancel_reminder(db, ctx, _reminder(db, ctx, rid))
     db.commit()
@@ -201,7 +201,7 @@ def approve_payment(sid: str, ctx: CompanyContext = Depends(PAYMENTS_APPROVE), d
     return _settlement_out(s)
 
 
-@router.get("/settlements", response_model=Page[SettlementOut])
+@router.get("/settlements", response_model=Page[SettlementOut], summary="Listar liquidações (recebimentos/pagamentos)")
 def list_settlements(
     kind: str | None = None,
     party_id: str | None = None,
@@ -221,7 +221,7 @@ def list_settlements(
     return Page(items=[_settlement_out(s) for s in rows], total=total, page=page, size=size)
 
 
-@router.get("/settlements/{sid}", response_model=SettlementOut)
+@router.get("/settlements/{sid}", response_model=SettlementOut, summary="Consultar liquidação")
 def get_settlement(sid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return _settlement_out(get_in_company(db, Settlement, sid, ctx.company.id, "Liquidação"))
 
