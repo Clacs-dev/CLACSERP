@@ -1,9 +1,12 @@
+import os
 from functools import lru_cache
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
 DEFAULT_SECRET = "change-me"
+DEFAULT_DATABASE_URL = "sqlite:///./data/clacs_erp.db"
 
 
 class Settings(BaseSettings):
@@ -14,8 +17,19 @@ class Settings(BaseSettings):
     # Em desenvolvimento a DATABASE_URL aceita SQLite ou PostgreSQL;
     # em produção exige PostgreSQL.
     ambiente: bool = False
-    database_url: str = "sqlite:///./data/clacs_erp.db"
+    database_url: str = DEFAULT_DATABASE_URL
     secret_key: str = DEFAULT_SECRET
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _normalize_database_url(cls, v: str) -> str:
+        # Render/Heroku fornecem "postgres://..."; o SQLAlchemy 2.x só aceita
+        # "postgresql://". Normaliza o esquema e tira espaços/aspas acidentais.
+        if isinstance(v, str):
+            v = v.strip().strip('"').strip("'")
+            if v.startswith("postgres://"):
+                v = "postgresql://" + v[len("postgres://"):]
+        return v
     access_token_expire_minutes: int = 60
     refresh_token_expire_days: int = 14
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
@@ -62,7 +76,13 @@ def get_settings() -> Settings:
         if settings.secret_key == DEFAULT_SECRET:
             raise RuntimeError("SECRET_KEY tem de ser definida em produção (AMBIENTE=true).")
         if settings.database_backend == "sqlite":
+            if not os.getenv("DATABASE_URL"):
+                raise RuntimeError(
+                    "Em produção (AMBIENTE=true) falta definir a variável de ambiente "
+                    "DATABASE_URL (PostgreSQL) no serviço. Está a usar o valor por omissão (SQLite)."
+                )
             raise RuntimeError(
-                "Em produção (AMBIENTE=true) a DATABASE_URL tem de ser PostgreSQL, não SQLite."
+                "Em produção (AMBIENTE=true) a DATABASE_URL tem de ser PostgreSQL, não SQLite. "
+                f"Valor lido não é PostgreSQL (backend='{settings.database_backend}')."
             )
     return settings
