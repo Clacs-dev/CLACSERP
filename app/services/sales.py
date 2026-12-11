@@ -16,10 +16,12 @@ from app.core.clock import today
 from app.core.deps import CompanyContext
 from app.core.errors import AppError
 from app.models import (
+    CostCenter,
     Customer,
     DocumentSeries,
     Item,
     PriceList,
+    Project,
     Salesperson,
     SalesDocument,
     SalesDocumentLine,
@@ -38,8 +40,9 @@ CONVERTIBLE_FROM = {
     "PP": ("issued", "accepted"),
     "ECL": ("approved", "partially_fulfilled"),
     "GR": ("issued",),
-    "FT": ("issued",),
-    "FR": ("issued",),
+    # A factura pode ser rectificada com NC mesmo já (parcialmente) liquidada (§4.4).
+    "FT": ("issued", "partially_liquidated", "liquidated"),
+    "FR": ("issued", "partially_liquidated", "liquidated"),
 }
 
 
@@ -71,11 +74,12 @@ def counter_for(source_type: str, target_type: str) -> str | None:
 # Cálculo
 # ---------------------------------------------------------------------------
 def compute_line(line: SalesDocumentLine) -> None:
-    """Valores por linha arredondados a 2 casas (meio para cima). Imposto sobre a base líquida de desconto."""
+    """Valores por linha arredondados a 2 casas (meio para cima). Imposto e retenção sobre a base líquida de desconto."""
     line.gross_amount = money(line.quantity * line.unit_price)
     line.discount_amount = money(line.gross_amount * line.discount_pct / 100)
     line.base_amount = line.gross_amount - line.discount_amount
     line.tax_amount = money(line.base_amount * line.tax_rate / 100)
+    line.retention_amount = money(line.base_amount * (line.retention_rate or ZERO) / 100)
     line.line_total = line.base_amount + line.tax_amount
 
 
@@ -87,6 +91,9 @@ def compute_totals(doc: SalesDocument) -> None:
     doc.tax_base = sum((l.base_amount for l in doc.lines), ZERO)
     doc.tax_total = sum((l.tax_amount for l in doc.lines), ZERO)
     doc.total = doc.tax_base + doc.tax_total
+    # Retenção na fonte retida pelo cliente; o cliente paga o líquido (§4.2).
+    doc.retention_total = sum((l.retention_amount for l in doc.lines), ZERO)
+    doc.net_total = doc.total - doc.retention_total
 
 
 # ---------------------------------------------------------------------------
@@ -129,15 +136,17 @@ def _build_line(
             raise AppError("sales.source_line_item", "O artigo difere do da linha de origem.", 422, f"{field}.item_id")
 
     if doc_type == "NC":
-        # Nota de crédito: preço, desconto e imposto são os do documento rectificado.
+        # Nota de crédito: preço, desconto, imposto e retenção são os do documento rectificado.
         if source is None:
             raise AppError("sales.credit_note_line", "Cada linha da nota de crédito tem de referir a linha da factura.", 422, f"{field}.source_line_id")
         unit_price, discount_pct, tax_code_id = source.unit_price, source.discount_pct, source.tax_code_id
+        retention_rate = source.retention_rate
     else:
         price_entry = next((p for p in price_list.prices if p.item_id == item.id), None) if price_list else None
         unit_price = data.unit_price if data.unit_price is not None else (price_entry.price if price_entry else item.sale_price)
         discount_pct = data.discount_pct if data.discount_pct is not None else (price_entry.discount_pct if price_entry else ZERO)
         tax_code_id = data.tax_code_id or item.tax_code_id
+        retention_rate = data.retention_rate if data.retention_rate is not None else item.retention_rate
 
     tax = get_in_company(db, TaxCode, tax_code_id, ctx.company.id, "Imposto", f"{field}.tax_code_id")
     if tax.status != "active" and doc_type != "NC":
@@ -156,6 +165,7 @@ def _build_line(
         tax_code_id=tax.id,
         tax_code=tax.code,
         tax_rate=tax.rate,
+        retention_rate=retention_rate or ZERO,
         exemption_code=tax.exemption_code,
         exemption_reason=tax.exemption_reason,
         source_line_id=source.id if source else None,
@@ -202,6 +212,19 @@ def save_draft(db: Session, ctx: CompanyContext, data: SalesDocumentIn, doc: Sal
     if data.salesperson_id:
         get_in_company(db, Salesperson, data.salesperson_id, ctx.company.id, "Vendedor", "salesperson_id")
 
+    cost_center = project = None
+    if data.cost_center_id:
+        cost_center = get_in_company(db, CostCenter, data.cost_center_id, ctx.company.id, "Centro de custo", "cost_center_id")
+        if cost_center.status != "active":
+            raise AppError("sales.cost_center_inactive", "Centro de custo inactivo.", 422, "cost_center_id")
+    if data.project_id:
+        project = get_in_company(db, Project, data.project_id, ctx.company.id, "Projecto", "project_id")
+        if project.status != "active":
+            raise AppError("sales.project_inactive", "Projecto inactivo.", 422, "project_id")
+
+    if data.warehouse_id:
+        inventory.sales_warehouse(db, ctx, data.warehouse_id)  # valida (activo, não-trânsito)
+
     source_lines = {l.id: l for l in source.lines} if source is not None else {}
     lines = [_build_line(db, ctx, doc_type, i, l, price_list, source_lines) for i, l in enumerate(data.lines)]
 
@@ -220,6 +243,11 @@ def save_draft(db: Session, ctx: CompanyContext, data: SalesDocumentIn, doc: Sal
         currency=currency,
         exchange_rate=exchange_rate,
         payment_terms_days=data.payment_terms_days if data.payment_terms_days is not None else customer.payment_terms_days,
+        cost_center_id=cost_center.id if cost_center else None,
+        cost_center_code=cost_center.code if cost_center else None,
+        project_id=project.id if project else None,
+        project_code=project.code if project else None,
+        warehouse_id=data.warehouse_id,
         reason=data.reason,
         notes=data.notes,
     )
@@ -382,6 +410,10 @@ def _finalize(db: Session, ctx: CompanyContext, doc: SalesDocument, cfg: SalesDo
                 "total": str(doc.total),
                 "tax_base": str(doc.tax_base),
                 "tax_total": str(doc.tax_total),
+                "retention_total": str(doc.retention_total),
+                "net_total": str(doc.net_total),
+                "cost_center": doc.cost_center_code,
+                "project_id": doc.project_id,
                 "source_document_id": doc.source_document_id,
                 "lines": [
                     {"line_id": l.id, "item_id": l.item_id, "quantity": str(l.quantity), "is_service": l.is_service}
@@ -393,8 +425,27 @@ def _finalize(db: Session, ctx: CompanyContext, doc: SalesDocument, cfg: SalesDo
         accounts.apply_event(db, ctx, ev)
     # Inventários reage na mesma transacção: a encomenda reserva, a guia dá baixa (e pode bloquear por falta de stock).
     inventory.on_sales_document_issued(db, ctx, doc)
+    _stamp_cost(db, ctx, doc)
     log_action(db, ctx, "issue", doc, {"doc_number": doc.doc_number, "total": str(doc.total)})
     return doc
+
+
+def _stamp_cost(db: Session, ctx: CompanyContext, doc: SalesDocument) -> None:
+    """Fixa o custo (CMP) de cada linha para a margem (§4.7).
+
+    - GR: o custo foi gravado pela baixa de stock (motor de valorização).
+    - FT/FR/ND/NC: herda o custo da linha de origem (ex.: guia), proporcional à quantidade;
+      sem origem com custo, estima pelo custo médio actual do artigo. Serviços não têm custo."""
+    if doc.doc_type not in ("FT", "FR", "ND", "NC"):
+        return
+    for line in doc.lines:
+        if line.is_service:
+            continue
+        src = db.get(SalesDocumentLine, line.source_line_id) if line.source_line_id else None
+        if src is not None and src.cost_amount and src.quantity:
+            line.cost_amount = money(src.cost_amount * line.quantity / src.quantity)
+        else:
+            line.cost_amount = money(inventory.avg_cost(db, ctx, line.item_id, doc.warehouse_id) * line.quantity)
 
 
 def issue(db: Session, ctx: CompanyContext, doc: SalesDocument) -> SalesDocument:
@@ -467,7 +518,8 @@ def convert(db: Session, ctx: CompanyContext, source: SalesDocument, data: Conve
         lines.append(
             SalesLineIn(
                 item_id=src.item_id, quantity=qty, unit_price=src.unit_price, discount_pct=src.discount_pct,
-                tax_code_id=src.tax_code_id, description=src.description, source_line_id=src.id,
+                tax_code_id=src.tax_code_id, retention_rate=src.retention_rate, description=src.description,
+                source_line_id=src.id,
             )
         )
     if not lines:
@@ -477,6 +529,7 @@ def convert(db: Session, ctx: CompanyContext, source: SalesDocument, data: Conve
         doc_type=target, series_id=data.series_id, customer_id=source.customer_id, issue_date=data.issue_date,
         currency=source.currency, exchange_rate=source.exchange_rate, price_list_id=source.price_list_id,
         salesperson_id=source.salesperson_id, payment_terms_days=source.payment_terms_days,
+        cost_center_id=source.cost_center_id, project_id=source.project_id, warehouse_id=source.warehouse_id,
         delivery_address=source.delivery_address, reason=data.reason, lines=lines,
     )
     doc = save_draft(db, ctx, doc_in, source=source)

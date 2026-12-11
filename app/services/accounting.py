@@ -165,9 +165,11 @@ def _auto_entry(db: Session, ctx: CompanyContext, event: DomainEvent, m: Account
                 (m.vat_recoverable_account_id, ZERO, tax)]
         desc = f"Devolução a fornecedor {ref}"
     elif event.event_type == "SalesCreditNoteIssued":
+        retention = money(p.get("retention_total", "0"))
         journal_id = m.sales_journal_id
         legs = [(m.sales_account_id, base, ZERO), (m.vat_payable_account_id, tax, ZERO),
-                (m.customers_account_id, ZERO, total)]
+                (m.customers_account_id, ZERO, total - retention),
+                (m.retention_receivable_account_id, ZERO, retention)]
         desc = f"Nota de crédito {ref}"
     elif event.event_type == "CustomerReceiptConfirmed":
         amount = money(p.get("amount", "0"))
@@ -180,8 +182,11 @@ def _auto_entry(db: Session, ctx: CompanyContext, event: DomainEvent, m: Account
         legs = [(m.suppliers_account_id, amount, ZERO), (_cash_bank(m, p.get("account_type")), ZERO, amount)]
         desc = f"Pagamento {ref}"
     else:  # SalesInvoiceIssued
+        retention = money(p.get("retention_total", "0"))
         journal_id = m.sales_journal_id
-        legs = [(m.customers_account_id, total, ZERO), (m.sales_account_id, ZERO, base),
+        legs = [(m.customers_account_id, total - retention, ZERO),
+                (m.retention_receivable_account_id, retention, ZERO),
+                (m.sales_account_id, ZERO, base),
                 (m.vat_payable_account_id, ZERO, tax)]
         desc = f"Factura {ref}"
 
@@ -190,6 +195,7 @@ def _auto_entry(db: Session, ctx: CompanyContext, event: DomainEvent, m: Account
         description=desc, reference=ref, status="posted", source_type=event.event_type, source_id=event.aggregate_id,
         posted_at=utcnow(), posted_by=ctx.user.id, created_by=ctx.user.id,
     )
+    cc = p.get("cost_center")
     total_d = total_c = ZERO
     for account_id, debit, credit in legs:
         if debit == 0 and credit == 0:
@@ -198,7 +204,7 @@ def _auto_entry(db: Session, ctx: CompanyContext, event: DomainEvent, m: Account
         if acc is None:
             return None  # mapeamento incompleto: não lança
         entry.lines.append(JournalEntryLine(account_id=acc.id, account_code=acc.code, debit=debit, credit=credit,
-                                            description=desc))
+                                            description=desc, cost_center=cc))
         total_d += debit
         total_c += credit
     if total_d != total_c or total_d == 0:

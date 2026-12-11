@@ -35,6 +35,7 @@ from app.models.inventory import (
     Warehouse,
 )
 from app.models.masterdata import (
+    CostCenter,
     Customer,
     CustomerAddress,
     Currency,
@@ -43,6 +44,7 @@ from app.models.masterdata import (
     ItemCategory,
     PriceList,
     PriceListItem,
+    Project,
     Salesperson,
     TaxCode,
     Unit,
@@ -106,6 +108,8 @@ __all__ = [
     "PurchaseOrderLine",
     "Requisition",
     "RequisitionLine",
+    "CostCenter",
+    "Project",
     "SalesDocument",
     "SalesDocumentLine",
     "Salesperson",

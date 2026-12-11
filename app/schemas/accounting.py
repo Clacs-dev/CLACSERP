@@ -136,6 +136,7 @@ class MappingIn(BaseModel):
     purchases_account_id: str | None = None
     vat_payable_account_id: str | None = None
     vat_recoverable_account_id: str | None = None
+    retention_receivable_account_id: str | None = None
     cash_account_id: str | None = None
     bank_account_id: str | None = None
     sales_journal_id: str | None = None

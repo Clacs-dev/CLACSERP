@@ -6,7 +6,7 @@
   e liberta a reserva. É chamada dentro da transacção da emissão, por isso a falta de stock bloqueia a guia.
 """
 
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -32,7 +32,28 @@ from app.services.lookup import ensure_unique_code, get_in_company
 from app.services.series import allocate_number, ensure_series
 
 ZERO = Decimal(0)
+CENT = Decimal("0.01")
 MANUAL_TYPES = {"in": 1, "out": -1, "adjustment_in": 1, "adjustment_out": -1}
+
+
+def money(value: Decimal) -> Decimal:
+    return Decimal(value).quantize(CENT, rounding=ROUND_HALF_UP)
+
+
+def avg_cost(db: Session, ctx: CompanyContext, item_id: str, warehouse_id: str | None = None) -> Decimal:
+    """Custo médio ponderado actual do artigo (armazém indicado/por omissão, senão qualquer saldo). 0 se não houver."""
+    try:
+        wh = sales_warehouse(db, ctx, warehouse_id)
+    except AppError:
+        return ZERO
+    bal = db.scalar(select(StockBalance).where(
+        StockBalance.company_id == ctx.company.id, StockBalance.warehouse_id == wh.id,
+        StockBalance.item_id == item_id))
+    if bal is None:
+        bal = db.scalar(select(StockBalance).where(
+            StockBalance.company_id == ctx.company.id, StockBalance.item_id == item_id,
+            StockBalance.quantity > 0))
+    return bal.avg_cost if bal is not None else ZERO
 
 
 # ---------------------------------------------------------------------------
@@ -140,6 +161,16 @@ def _active_warehouse(db: Session, ctx: CompanyContext, warehouse_id: str, field
     wh = get_in_company(db, Warehouse, warehouse_id, ctx.company.id, "Armazém", field)
     if wh.status != "active":
         raise AppError("inventory.warehouse_inactive", f"O armazém {wh.code} não está activo.", 422, field)
+    return wh
+
+
+def sales_warehouse(db: Session, ctx: CompanyContext, warehouse_id: str | None = None) -> Warehouse:
+    """Armazém de uma venda: o indicado (activo, não-trânsito) ou o armazém por omissão da empresa."""
+    if not warehouse_id:
+        return default_warehouse(db, ctx.company.id)
+    wh = _active_warehouse(db, ctx, warehouse_id)
+    if wh.is_transit:
+        raise AppError("inventory.warehouse_transit", "Um armazém de trânsito não pode ser usado em vendas.", 422, "warehouse_id")
     return wh
 
 
@@ -348,7 +379,7 @@ def on_sales_document_issued(db: Session, ctx: CompanyContext, doc) -> None:
     A falta de stock na guia levanta AppError e faz a emissão reverter (sem consumir número)."""
     if doc.doc_type not in ("ECL", "GR"):
         return
-    wh = default_warehouse(db, ctx.company.id)
+    wh = sales_warehouse(db, ctx, getattr(doc, "warehouse_id", None))
     stock_lines = [l for l in doc.lines if not l.is_service and l.quantity and l.quantity > 0]
     if not stock_lines:
         return
@@ -387,6 +418,8 @@ def on_sales_document_issued(db: Session, ctx: CompanyContext, doc) -> None:
         bal = _balance(db, ctx, wh.id, line.item_id)
         used = _apply(bal, -1, line.quantity, ZERO, item.code)
         mov.lines.append(StockMovementLine(item_id=line.item_id, direction=-1, quantity=line.quantity, unit_cost=used))
+        # Custo da mercadoria vendida (CMP) fixado na linha de venda, para a margem (§4.7).
+        line.cost_amount = money(used * line.quantity)
         _release_for_delivery(db, ctx, wh.id, doc.source_document_id, line.item_id, line.quantity)
     allocated = allocate_number(
         db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "MOV", mov.movement_date.year), ctx.company.id

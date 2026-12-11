@@ -10,6 +10,7 @@ from app.core.database import get_db
 from app.core.deps import CompanyContext, require_permission
 from app.core.errors import AppError
 from app.models import (
+    CostCenter,
     Currency,
     Customer,
     CustomerAddress,
@@ -18,6 +19,7 @@ from app.models import (
     ItemCategory,
     PriceList,
     PriceListItem,
+    Project,
     Salesperson,
     SalesDocumentLine,
     TaxCode,
@@ -28,6 +30,8 @@ from app.schemas.common import Page
 from app.schemas.masterdata import (
     CategoryIn,
     CategoryOut,
+    CostCenterIn,
+    CostCenterOut,
     CurrencyIn,
     CurrencyOut,
     CustomerIn,
@@ -39,6 +43,8 @@ from app.schemas.masterdata import (
     ItemUpdate,
     PriceListIn,
     PriceListOut,
+    ProjectIn,
+    ProjectOut,
     SalespersonIn,
     SalespersonOut,
     TaxCodeIn,
@@ -142,6 +148,8 @@ _simple_crud("item-categories", ItemCategory, CategoryIn, CategoryOut, "categori
              plural="categorias de artigo")
 _simple_crud("salespersons", Salesperson, SalespersonIn, SalespersonOut, "vendedor", _validate_salesperson,
              plural="vendedores")
+_simple_crud("cost-centers", CostCenter, CostCenterIn, CostCenterOut, "centro de custo", plural="centros de custo")
+_simple_crud("projects", Project, ProjectIn, ProjectOut, "projecto", plural="projectos")
 
 
 # ---------------------------------------------------------------------------

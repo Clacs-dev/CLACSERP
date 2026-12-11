@@ -11,7 +11,7 @@ from app.core.catalog import SALES_DOC_TYPES
 from app.core.database import get_db
 from app.core.deps import CompanyContext, require_permission
 from app.core.errors import AppError
-from app.models import Customer, Item, Salesperson, SalesDocument
+from app.models import CostCenter, Customer, Item, Project, Salesperson, SalesDocument
 from app.schemas.common import Page
 from app.schemas.sales import (
     ConvertIn,
@@ -156,7 +156,7 @@ def cancel_document(doc_id: str, data: ReasonIn, ctx: CompanyContext = Depends(C
 def sales_summary(
     date_from: date,
     date_to: date,
-    group_by: Literal["customer", "item", "salesperson", "month", "doc_type"] = "customer",
+    group_by: Literal["customer", "item", "salesperson", "month", "doc_type", "cost_center", "project"] = "customer",
     ctx: CompanyContext = Depends(require_permission("sales.reports.read")),
     db: Session = Depends(get_db),
 ):
@@ -173,7 +173,8 @@ def sales_summary(
         )
     ).all()
 
-    acc: dict[str, dict] = defaultdict(lambda: {"docs": set(), "qty": Decimal(0), "base": Decimal(0), "tax": Decimal(0)})
+    acc: dict[str, dict] = defaultdict(
+        lambda: {"docs": set(), "qty": Decimal(0), "base": Decimal(0), "tax": Decimal(0), "cost": Decimal(0)})
     for doc in docs:
         sign = SALES_DOC_TYPES[doc.doc_type].sign
         rate = doc.exchange_rate
@@ -184,17 +185,21 @@ def sales_summary(
                 row["qty"] += sign * line.quantity
                 row["base"] += sign * svc.money(line.base_amount * rate)
                 row["tax"] += sign * svc.money(line.tax_amount * rate)
+                row["cost"] += sign * svc.money(line.cost_amount * rate)
             continue
         key = {
             "customer": doc.customer_id,
             "salesperson": doc.salesperson_id or "-",
             "month": doc.issue_date.strftime("%Y-%m"),
             "doc_type": doc.doc_type,
+            "cost_center": doc.cost_center_id or "-",
+            "project": doc.project_id or "-",
         }[group_by]
         row = acc[key]
         row["docs"].add(doc.id)
         row["base"] += sign * svc.money(doc.tax_base * rate)
         row["tax"] += sign * svc.money(doc.tax_total * rate)
+        row["cost"] += sign * svc.money(sum((l.cost_amount for l in doc.lines), Decimal(0)) * rate)
 
     labels = _labels(db, ctx, group_by, acc.keys())
     rows = [
@@ -202,13 +207,16 @@ def sales_summary(
             key=k, label=labels.get(k, k), documents=len(v["docs"]),
             quantity=v["qty"] if group_by == "item" else None,
             base=v["base"], tax=v["tax"], total=v["base"] + v["tax"],
+            cost=v["cost"], margin=v["base"] - v["cost"],
         )
         for k, v in acc.items()
     ]
     rows.sort(key=lambda r: r.total, reverse=True)
     base = sum((r.base for r in rows), Decimal(0))
     tax = sum((r.tax for r in rows), Decimal(0))
-    totals = ReportRow(key="total", label="Total", documents=len(docs), base=base, tax=tax, total=base + tax)
+    cost = sum((r.cost for r in rows), Decimal(0))
+    totals = ReportRow(key="total", label="Total", documents=len(docs), base=base, tax=tax,
+                       total=base + tax, cost=cost, margin=base - cost)
     return SalesReportOut(group_by=group_by, date_from=date_from, date_to=date_to,
                           currency=ctx.company.base_currency, rows=rows, totals=totals)
 
@@ -223,4 +231,8 @@ def _labels(db: Session, ctx: CompanyContext, group_by: str, keys) -> dict[str, 
         return {**dict(db.execute(select(Salesperson.id, Salesperson.name).where(Salesperson.id.in_(keys))).all()), "-": "Sem vendedor"}
     if group_by == "doc_type":
         return {k: SALES_DOC_TYPES[k].name for k in keys}
+    if group_by == "cost_center":
+        return {**dict(db.execute(select(CostCenter.id, CostCenter.name).where(CostCenter.id.in_(keys))).all()), "-": "Sem centro de custo"}
+    if group_by == "project":
+        return {**dict(db.execute(select(Project.id, Project.name).where(Project.id.in_(keys))).all()), "-": "Sem projecto"}
     return {}

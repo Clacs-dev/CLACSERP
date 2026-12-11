@@ -18,6 +18,7 @@ class SalesLineIn(BaseModel):
     unit_price: Price | None = Field(default=None, description="Omitido: lista de preços do cliente ou preço do artigo")
     discount_pct: Pct | None = None
     tax_code_id: str | None = Field(default=None, description="Omitido: imposto do artigo")
+    retention_rate: Pct | None = Field(default=None, description="Retenção na fonte (%); omitido: a do artigo")
     description: str | None = Field(default=None, max_length=300)
     source_line_id: str | None = None
 
@@ -32,6 +33,9 @@ class SalesDocumentIn(BaseModel):
     exchange_rate: Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=6)] | None = None
     price_list_id: str | None = None
     salesperson_id: str | None = None
+    cost_center_id: str | None = None
+    project_id: str | None = None
+    warehouse_id: str | None = Field(default=None, description="Armazém de reserva/expedição; omitido: o por omissão")
     payment_terms_days: int | None = Field(default=None, ge=0, le=365)
     delivery_address: str | None = Field(default=None, max_length=400)
     reason: str | None = Field(default=None, max_length=300)
@@ -75,12 +79,15 @@ class SalesLineOut(ORMModel):
     tax_code_id: str
     tax_code: str
     tax_rate: Decimal
+    retention_rate: Decimal
     exemption_code: str | None
     exemption_reason: str | None
     gross_amount: Decimal
     discount_amount: Decimal
     base_amount: Decimal
     tax_amount: Decimal
+    retention_amount: Decimal
+    cost_amount: Decimal
     line_total: Decimal
     source_line_id: str | None
     qty_converted: Decimal
@@ -120,6 +127,11 @@ class SalesDocumentOut(SalesDocumentSummaryOut):
     delivery_address: str | None
     salesperson_id: str | None
     price_list_id: str | None
+    cost_center_id: str | None
+    cost_center_code: str | None
+    project_id: str | None
+    project_code: str | None
+    warehouse_id: str | None
     exchange_rate: Decimal
     payment_terms_days: int
     reason: str | None
@@ -128,6 +140,8 @@ class SalesDocumentOut(SalesDocumentSummaryOut):
     discount_total: Decimal
     tax_base: Decimal
     tax_total: Decimal
+    retention_total: Decimal
+    net_total: Decimal
     issued_at: datetime | None
     issued_by: str | None
     submitted_by: str | None
@@ -160,6 +174,8 @@ class ReportRow(BaseModel):
     base: Decimal
     tax: Decimal
     total: Decimal
+    cost: Decimal = Decimal(0)
+    margin: Decimal = Decimal(0)
 
 
 class SalesReportOut(BaseModel):

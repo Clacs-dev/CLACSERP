@@ -19,6 +19,7 @@ from app.models import (
     Customer,
     DomainEvent,
     OpenItem,
+    SalesDocument,
     Settlement,
     SettlementAllocation,
     Supplier,
@@ -47,6 +48,26 @@ def _as_date(value) -> date | None:
     return date.fromisoformat(value[:10]) if value else None
 
 
+# Documentos de venda a receber cujo estado acompanha a liquidação (§4.4).
+_LIQUIDATABLE = ("FT", "FR", "ND")
+_LIQUIDATION_STATES = ("issued", "partially_liquidated", "liquidated")
+
+
+def _reflect_sales_status(db: Session, item: OpenItem) -> None:
+    """A factura (a receber) reflecte a liquidação: emitida → parcialmente liquidada → liquidada."""
+    if item.kind != "receivable" or item.source_doc_type not in _LIQUIDATABLE:
+        return
+    doc = db.get(SalesDocument, item.source_doc_id)
+    if doc is None or doc.status not in _LIQUIDATION_STATES:
+        return
+    if item.original_amount > 0 and item.settled_amount >= item.original_amount:
+        doc.status = "liquidated"
+    elif item.settled_amount > 0:
+        doc.status = "partially_liquidated"
+    else:
+        doc.status = "issued"
+
+
 # ---------------------------------------------------------------------------
 # Consumo de eventos de facturação (outbox) → documentos em aberto
 # ---------------------------------------------------------------------------
@@ -72,7 +93,8 @@ def apply_event(db: Session, ctx: CompanyContext, event: DomainEvent) -> bool:
         party_name = party.name if party else None
         doc_type, issue = p.get("doc_type"), _as_date(p.get("issue_date"))
         sign = Decimal(-1) if event.event_type == "SalesCreditNoteIssued" else Decimal(1)
-        amount = money(Decimal(p.get("total", "0")) * sign)
+        # O cliente retém a retenção na fonte e paga o líquido: é esse o valor em aberto a receber.
+        amount = money(Decimal(p.get("net_total", p.get("total", "0"))) * sign)
 
     exists = db.scalar(select(OpenItem.id).where(
         OpenItem.company_id == ctx.company.id, OpenItem.source_doc_id == event.aggregate_id))
@@ -228,6 +250,7 @@ def _apply(db: Session, ctx: CompanyContext, settlement: Settlement, allocations
         if apply:
             item.settled_amount = item.settled_amount + a.amount
             item.status = "settled" if item.settled_amount >= item.original_amount else "partially_settled"
+            _reflect_sales_status(db, item)
         settlement.allocations.append(
             SettlementAllocation(open_item_id=item.id, amount=a.amount, allocated_at=utcnow() if apply else None))
         total += a.amount

@@ -90,6 +90,33 @@ class CategoryOut(ORMModel):
     status: str
 
 
+# ---------- Centros de custo e projectos (dimensões analíticas, §4.2) ----------
+class CostCenterIn(BaseModel):
+    code: Code
+    name: str = Field(min_length=1, max_length=200)
+    status: Literal["active", "inactive"] = "active"
+
+
+class CostCenterOut(ORMModel):
+    id: str
+    code: str
+    name: str
+    status: str
+
+
+class ProjectIn(BaseModel):
+    code: Code
+    name: str = Field(min_length=1, max_length=200)
+    status: Literal["active", "inactive"] = "active"
+
+
+class ProjectOut(ORMModel):
+    id: str
+    code: str
+    name: str
+    status: str
+
+
 # ---------- Artigos ----------
 ItemType = Literal["merchandise", "raw_material", "finished_product", "consumable", "asset", "service"]
 
@@ -102,6 +129,7 @@ class ItemIn(BaseModel):
     unit_id: str
     tax_code_id: str
     sale_price: Price = Decimal(0)
+    retention_rate: Annotated[Decimal, Field(ge=0, le=100, max_digits=7, decimal_places=4)] = Decimal(0)
     barcode: str | None = Field(default=None, max_length=50)
     manufacturer_ref: str | None = Field(default=None, max_length=50)
     status: Status = "active"
@@ -113,6 +141,7 @@ class ItemUpdate(BaseModel):
     unit_id: str | None = None
     tax_code_id: str | None = None
     sale_price: Price | None = None
+    retention_rate: Annotated[Decimal, Field(ge=0, le=100, max_digits=7, decimal_places=4)] | None = None
     barcode: str | None = Field(default=None, max_length=50)
     manufacturer_ref: str | None = Field(default=None, max_length=50)
     status: Status | None = None
@@ -130,6 +159,7 @@ class ItemOut(ORMModel):
     tax_code: str
     tax_rate: Decimal
     sale_price: Decimal
+    retention_rate: Decimal
     barcode: str | None
     manufacturer_ref: str | None
     status: str

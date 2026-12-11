@@ -38,11 +38,18 @@ class SalesDocument(IdMixin, TimestampMixin, CompanyMixin, Base):
 
     salesperson_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("salespersons.id"))
     price_list_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("price_lists.id"))
+    # Armazém de onde o stock é reservado/expedido; omisso = armazém por omissão da empresa (§4.2).
+    warehouse_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("inventory_warehouses.id"))
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
     exchange_rate: Mapped[Decimal] = mapped_column(DecimalType(18, 6), default=Decimal(1), nullable=False)
     payment_terms_days: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     source_document_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("sales_documents.id"))
+    # Dimensões analíticas (§4.2); guarda-se também o código para o razão e relatórios.
+    cost_center_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("cost_centers.id"))
+    cost_center_code: Mapped[str | None] = mapped_column(String(30))
+    project_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("projects.id"))
+    project_code: Mapped[str | None] = mapped_column(String(30))
     reason: Mapped[str | None] = mapped_column(String(300))  # obrigatório em NC/ND e anulações
     notes: Mapped[str | None] = mapped_column(String(1000))
 
@@ -51,6 +58,9 @@ class SalesDocument(IdMixin, TimestampMixin, CompanyMixin, Base):
     tax_base: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
     tax_total: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
     total: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
+    # Retenção na fonte retida pelo cliente; valor líquido a receber = total − retenção (§4.2).
+    retention_total: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
+    net_total: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
 
     submitted_by: Mapped[str | None] = mapped_column(String(36))
     approved_by: Mapped[str | None] = mapped_column(String(36))
@@ -91,6 +101,10 @@ class SalesDocumentLine(IdMixin, Base):
     base_amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), nullable=False)
     tax_amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), nullable=False)
     line_total: Mapped[Decimal] = mapped_column(DecimalType(18, 2), nullable=False)
+    # Retenção na fonte (§4.2) e custo da mercadoria vendida (CMP, §4.7) para a margem.
+    retention_rate: Mapped[Decimal] = mapped_column(DecimalType(7, 4), default=ZERO, nullable=False)
+    retention_amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
+    cost_amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
 
     # Rastreio de conversões (entregas e facturação parciais, §4.5)
     source_line_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("sales_document_lines.id"))

@@ -120,6 +120,8 @@ class AccountMapping(IdMixin, TimestampMixin, CompanyMixin, Base):
     purchases_account_id: Mapped[str | None] = mapped_column(String(36))
     vat_payable_account_id: Mapped[str | None] = mapped_column(String(36))
     vat_recoverable_account_id: Mapped[str | None] = mapped_column(String(36))
+    # Conta da retenção na fonte retida pelo cliente (activo: imposto a recuperar do Estado).
+    retention_receivable_account_id: Mapped[str | None] = mapped_column(String(36))
     cash_account_id: Mapped[str | None] = mapped_column(String(36))
     bank_account_id: Mapped[str | None] = mapped_column(String(36))
     sales_journal_id: Mapped[str | None] = mapped_column(String(36))

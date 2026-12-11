@@ -83,6 +83,9 @@ class Item(IdMixin, TimestampMixin, CompanyMixin, Base):
     unit_id: Mapped[str] = mapped_column(String(36), ForeignKey("units.id"), nullable=False)
     tax_code_id: Mapped[str] = mapped_column(String(36), ForeignKey("tax_codes.id"), nullable=False)
     sale_price: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=Decimal(0), nullable=False)
+    # Retenção na fonte (%) aplicada à base nas vendas (ex.: serviços). 0 = sem retenção.
+    # TAXA A VALIDAR com especialista fiscal (§18.2).
+    retention_rate: Mapped[Decimal] = mapped_column(DecimalType(7, 4), default=Decimal(0), nullable=False)
     barcode: Mapped[str | None] = mapped_column(String(50), index=True)
     manufacturer_ref: Mapped[str | None] = mapped_column(String(50))
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
@@ -103,6 +106,28 @@ class Salesperson(IdMixin, TimestampMixin, CompanyMixin, Base):
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     user_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id"))
     email: Mapped[str | None] = mapped_column(String(200))
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
+
+
+class CostCenter(IdMixin, TimestampMixin, CompanyMixin, Base):
+    """Centro de custo (§4.2): dimensão analítica dos documentos e lançamentos."""
+
+    __tablename__ = "cost_centers"
+    __table_args__ = (UniqueConstraint("company_id", "code"),)
+
+    code: Mapped[str] = mapped_column(String(30), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
+
+
+class Project(IdMixin, TimestampMixin, CompanyMixin, Base):
+    """Projecto (§4.2): dimensão analítica dos documentos."""
+
+    __tablename__ = "projects"
+    __table_args__ = (UniqueConstraint("company_id", "code"),)
+
+    code: Mapped[str] = mapped_column(String(30), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
 
 
