@@ -52,6 +52,9 @@ class SalesDocument(IdMixin, TimestampMixin, CompanyMixin, Base):
     project_code: Mapped[str | None] = mapped_column(String(30))
     reason: Mapped[str | None] = mapped_column(String(300))  # obrigatório em NC/ND e anulações
     notes: Mapped[str | None] = mapped_column(String(1000))
+    # Propostas (§4.4): prazo de validade e momento de envio ao cliente.
+    valid_until: Mapped[date | None] = mapped_column(Date)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     gross_total: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
     discount_total: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
@@ -112,3 +115,56 @@ class SalesDocumentLine(IdMixin, Base):
     qty_delivered: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
     qty_invoiced: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
     qty_credited: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
+
+
+class CustomerReturn(IdMixin, TimestampMixin, CompanyMixin, Base):
+    """Devolução de cliente (§4.4): Solicitada→Aprovada→Recebida→Inspeccionada→Creditada.
+    O stock entra na inspecção (só as quantidades aceites); o crédito gera a nota de crédito."""
+
+    __tablename__ = "sales_returns"
+    __table_args__ = (UniqueConstraint("series_id", "number"),)
+
+    number: Mapped[int | None] = mapped_column(Integer)
+    doc_number: Mapped[str | None] = mapped_column(String(50), index=True)
+    series_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("document_series.id"))
+    status: Mapped[str] = mapped_column(String(30), default="requested", nullable=False)
+
+    source_document_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("sales_documents.id"), nullable=False, index=True
+    )
+    customer_id: Mapped[str] = mapped_column(String(36), ForeignKey("customers.id"), nullable=False, index=True)
+    customer_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    warehouse_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("inventory_warehouses.id"))
+    credit_note_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("sales_documents.id"))
+
+    reason: Mapped[str] = mapped_column(String(300), nullable=False)
+    notes: Mapped[str | None] = mapped_column(String(1000))
+
+    request_date: Mapped[date] = mapped_column(Date, nullable=False)
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    inspected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    credited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    lines: Mapped[list["CustomerReturnLine"]] = relationship(
+        cascade="all, delete-orphan", lazy="selectin", order_by="CustomerReturnLine.line_no"
+    )
+
+
+class CustomerReturnLine(IdMixin, Base):
+    __tablename__ = "sales_return_lines"
+    __table_args__ = (UniqueConstraint("return_id", "line_no"),)
+
+    return_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("sales_returns.id", ondelete="CASCADE"), index=True
+    )
+    line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    # Linha da factura de origem (para gerar a nota de crédito parcial).
+    source_line_id: Mapped[str] = mapped_column(String(36), ForeignKey("sales_document_lines.id"), nullable=False)
+    item_id: Mapped[str] = mapped_column(String(36), ForeignKey("items.id"), nullable=False)
+    item_code: Mapped[str] = mapped_column(String(50), nullable=False)
+    description: Mapped[str] = mapped_column(String(300), nullable=False)
+    is_service: Mapped[bool] = mapped_column(default=False, nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(DecimalType(18, 4), nullable=False)        # devolvida
+    accepted_quantity: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)  # inspecção
+    unit_cost: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)  # custo da entrada

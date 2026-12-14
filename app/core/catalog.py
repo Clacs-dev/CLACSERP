@@ -185,6 +185,7 @@ DOCUMENT_TYPES: dict[str, str] = {
     "VDV": "Devolução a fornecedor",
     "MOV": "Movimento de stock",
     "TRF": "Transferência de stock",
+    "DVC": "Devolução de cliente",
 }
 
 

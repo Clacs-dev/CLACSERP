@@ -37,7 +37,7 @@ ZERO = Decimal(0)
 EDITABLE = ("draft",)
 CLOSED = ("draft", "pending_approval", "cancelled", "rejected", "expired")
 CONVERTIBLE_FROM = {
-    "PP": ("issued", "accepted"),
+    "PP": ("issued", "sent", "accepted"),
     "ECL": ("approved", "partially_fulfilled"),
     "GR": ("issued",),
     # A factura pode ser rectificada com NC mesmo já (parcialmente) liquidada (§4.4).
@@ -243,6 +243,7 @@ def save_draft(db: Session, ctx: CompanyContext, data: SalesDocumentIn, doc: Sal
         currency=currency,
         exchange_rate=exchange_rate,
         payment_terms_days=data.payment_terms_days if data.payment_terms_days is not None else customer.payment_terms_days,
+        valid_until=data.valid_until,
         cost_center_id=cost_center.id if cost_center else None,
         cost_center_code=cost_center.code if cost_center else None,
         project_id=project.id if project else None,
@@ -500,6 +501,8 @@ def convert(db: Session, ctx: CompanyContext, source: SalesDocument, data: Conve
         raise AppError("sales.invalid_conversion", f"{source.doc_type} não pode ser convertido em {target}.", 422, "target_type")
     if source.status not in CONVERTIBLE_FROM.get(source.doc_type, ()):
         raise AppError("sales.source_state", "O documento de origem não pode ser convertido no estado actual.", 409)
+    if source.doc_type == "PP" and _proposal_expired(source):
+        raise AppError("sales.proposal_expired", "A proposta expirou (fora do prazo de validade); use expirar.", 409)
 
     counter = counter_for(source.doc_type, target)
     by_id = {l.id: l for l in source.lines}
@@ -537,9 +540,69 @@ def convert(db: Session, ctx: CompanyContext, source: SalesDocument, data: Conve
     return doc
 
 
+def duplicate(db: Session, ctx: CompanyContext, doc: SalesDocument) -> SalesDocument:
+    """Cria um novo rascunho a partir de um documento (§4.5): copia dados comerciais e linhas,
+    sem número, sem estado e sem ligação de conversão. Documentos que exigem origem (NC) não se duplicam."""
+    cfg = doc_type_config(doc.doc_type)
+    if cfg.requires_source:
+        raise AppError("sales.no_duplicate",
+                       f"{doc.doc_type} não se duplica; crie-o a partir do documento de origem.", 422)
+    lines = [
+        SalesLineIn(
+            item_id=l.item_id, quantity=l.quantity, unit_price=l.unit_price, discount_pct=l.discount_pct,
+            tax_code_id=l.tax_code_id, retention_rate=l.retention_rate, description=l.description,
+        )
+        for l in doc.lines
+    ]
+    data = SalesDocumentIn(
+        doc_type=doc.doc_type, series_id=doc.series_id, customer_id=doc.customer_id, issue_date=today(),
+        currency=doc.currency, exchange_rate=doc.exchange_rate, price_list_id=doc.price_list_id,
+        salesperson_id=doc.salesperson_id, payment_terms_days=doc.payment_terms_days,
+        cost_center_id=doc.cost_center_id, project_id=doc.project_id, warehouse_id=doc.warehouse_id,
+        valid_until=doc.valid_until, delivery_address=doc.delivery_address, reason=doc.reason,
+        notes=doc.notes, lines=lines,
+    )
+    new = save_draft(db, ctx, data)
+    log_action(db, ctx, "duplicate", new, {"from": doc.doc_number or doc.id})
+    return new
+
+
+def _proposal_expired(doc: SalesDocument) -> bool:
+    return bool(doc.valid_until and doc.valid_until < today())
+
+
+def send_proposal(db: Session, ctx: CompanyContext, doc: SalesDocument) -> SalesDocument:
+    """Marca a proposta emitida como enviada ao cliente (idempotente)."""
+    if doc.doc_type != "PP":
+        raise AppError("sales.not_proposal", "Só propostas se enviam ao cliente.", 409)
+    if doc.status == "sent":
+        return doc
+    if doc.status != "issued":
+        raise AppError("sales.not_issued", "A proposta tem de estar emitida para ser enviada.", 409)
+    if _proposal_expired(doc):
+        raise AppError("sales.proposal_expired", "A proposta expirou (fora do prazo de validade); use expirar.", 409)
+    doc.status = "sent"
+    doc.sent_at = utcnow()
+    log_action(db, ctx, "send", doc, None)
+    return doc
+
+
+def expire_proposal(db: Session, ctx: CompanyContext, doc: SalesDocument) -> SalesDocument:
+    """Marca como expirada uma proposta emitida/enviada cujo prazo de validade passou."""
+    if doc.doc_type != "PP" or doc.status not in ("issued", "sent"):
+        raise AppError("sales.not_proposal", "Só propostas emitidas ou enviadas podem expirar.", 409)
+    if not _proposal_expired(doc):
+        raise AppError("sales.not_expired", "A proposta ainda está dentro do prazo de validade.", 409)
+    doc.status = "expired"
+    log_action(db, ctx, "expire", doc, None)
+    return doc
+
+
 def decide_proposal(db: Session, ctx: CompanyContext, doc: SalesDocument, decision: str, reason: str | None) -> SalesDocument:
-    if doc.doc_type != "PP" or doc.status != "issued":
-        raise AppError("sales.not_proposal", "Só propostas emitidas podem ser aceites ou rejeitadas.", 409)
+    if doc.doc_type != "PP" or doc.status not in ("issued", "sent"):
+        raise AppError("sales.not_proposal", "Só propostas emitidas ou enviadas podem ser aceites ou rejeitadas.", 409)
+    if _proposal_expired(doc):
+        raise AppError("sales.proposal_expired", "A proposta expirou (fora do prazo de validade); use expirar.", 409)
     doc.status = decision
     log_action(db, ctx, decision, doc, None, reason)
     return doc

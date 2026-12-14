@@ -11,10 +11,14 @@ from app.core.catalog import SALES_DOC_TYPES
 from app.core.database import get_db
 from app.core.deps import CompanyContext, require_permission
 from app.core.errors import AppError
-from app.models import CostCenter, Customer, Item, Project, Salesperson, SalesDocument
+from app.models import CostCenter, CustomerReturn, Customer, Item, Project, Salesperson, SalesDocument
 from app.schemas.common import Page
 from app.schemas.sales import (
     ConvertIn,
+    CreditReturnIn,
+    CustomerReturnIn,
+    CustomerReturnOut,
+    InspectIn,
     ProposalDecisionIn,
     ReasonIn,
     ReportRow,
@@ -24,6 +28,7 @@ from app.schemas.sales import (
     SalesReportOut,
 )
 from app.services import sales as svc
+from app.services import sales_returns as svc_ret
 from app.services.lookup import get_in_company
 
 router = APIRouter(prefix="/sales", tags=["Vendas"])
@@ -138,6 +143,22 @@ def convert_document(doc_id: str, data: ConvertIn, ctx: CompanyContext = Depends
     return _out(db, svc.convert(db, ctx, _doc(db, ctx, doc_id), data))
 
 
+@router.post("/documents/{doc_id}/send", response_model=SalesDocumentOut, summary="Marcar proposta como enviada ao cliente")
+def send_document(doc_id: str, ctx: CompanyContext = Depends(WRITE), db: Session = Depends(get_db)):
+    return _out(db, svc.send_proposal(db, ctx, _doc(db, ctx, doc_id)))
+
+
+@router.post("/documents/{doc_id}/expire", response_model=SalesDocumentOut, summary="Expirar proposta fora do prazo de validade")
+def expire_document(doc_id: str, ctx: CompanyContext = Depends(WRITE), db: Session = Depends(get_db)):
+    return _out(db, svc.expire_proposal(db, ctx, _doc(db, ctx, doc_id)))
+
+
+@router.post("/documents/{doc_id}/duplicate", response_model=SalesDocumentOut, status_code=status.HTTP_201_CREATED,
+             summary="Duplicar documento num novo rascunho (copia linhas e dados comerciais)")
+def duplicate_document(doc_id: str, ctx: CompanyContext = Depends(WRITE), db: Session = Depends(get_db)):
+    return _out(db, svc.duplicate(db, ctx, _doc(db, ctx, doc_id)))
+
+
 @router.post("/documents/{doc_id}/decision", response_model=SalesDocumentOut, summary="Proposta aceite ou rejeitada")
 def decide_proposal(doc_id: str, data: ProposalDecisionIn, ctx: CompanyContext = Depends(WRITE), db: Session = Depends(get_db)):
     return _out(db, svc.decide_proposal(db, ctx, _doc(db, ctx, doc_id), data.decision, data.reason))
@@ -147,6 +168,65 @@ def decide_proposal(doc_id: str, data: ProposalDecisionIn, ctx: CompanyContext =
              summary="Anular proposta, encomenda ou guia (documentos fiscais: usar nota de crédito)")
 def cancel_document(doc_id: str, data: ReasonIn, ctx: CompanyContext = Depends(CANCEL), db: Session = Depends(get_db)):
     return _out(db, svc.cancel(db, ctx, _doc(db, ctx, doc_id), data.reason))
+
+
+# ---------------------------------------------------------------------------
+# Devoluções de cliente (§4.4)
+# ---------------------------------------------------------------------------
+def _ret(db: Session, ctx: CompanyContext, return_id: str) -> CustomerReturn:
+    return svc_ret.get_return(db, ctx, return_id)
+
+
+def _ret_out(db: Session, ret: CustomerReturn) -> CustomerReturnOut:
+    db.commit()
+    db.refresh(ret)
+    return CustomerReturnOut.model_validate(ret)
+
+
+@router.post("/returns", response_model=CustomerReturnOut, status_code=status.HTTP_201_CREATED,
+             summary="Abrir devolução de cliente a partir de uma factura")
+def create_return(data: CustomerReturnIn, ctx: CompanyContext = Depends(WRITE), db: Session = Depends(get_db)):
+    return _ret_out(db, svc_ret.create_return(db, ctx, data))
+
+
+@router.get("/returns", response_model=list[CustomerReturnOut], summary="Listar devoluções de cliente")
+def list_returns(source_document_id: str | None = None, status_: str | None = Query(None, alias="status"),
+                 ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return [CustomerReturnOut.model_validate(r) for r in svc_ret.list_returns(db, ctx, status_, source_document_id)]
+
+
+@router.get("/returns/{return_id}", response_model=CustomerReturnOut, summary="Ver devolução de cliente")
+def get_return(return_id: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return CustomerReturnOut.model_validate(_ret(db, ctx, return_id))
+
+
+@router.post("/returns/{return_id}/approve", response_model=CustomerReturnOut, summary="Aprovar devolução")
+def approve_return(return_id: str, ctx: CompanyContext = Depends(APPROVE), db: Session = Depends(get_db)):
+    return _ret_out(db, svc_ret.approve_return(db, ctx, _ret(db, ctx, return_id)))
+
+
+@router.post("/returns/{return_id}/receive", response_model=CustomerReturnOut, summary="Marcar devolução como recebida")
+def receive_return(return_id: str, ctx: CompanyContext = Depends(WRITE), db: Session = Depends(get_db)):
+    return _ret_out(db, svc_ret.receive_return(db, ctx, _ret(db, ctx, return_id)))
+
+
+@router.post("/returns/{return_id}/inspect", response_model=CustomerReturnOut,
+             summary="Inspeccionar (define quantidades aceites; dá entrada em stock)")
+def inspect_return(return_id: str, data: InspectIn, ctx: CompanyContext = Depends(WRITE), db: Session = Depends(get_db)):
+    return _ret_out(db, svc_ret.inspect_return(db, ctx, _ret(db, ctx, return_id), data))
+
+
+@router.post("/returns/{return_id}/credit", response_model=CustomerReturnOut,
+             summary="Creditar (gera a nota de crédito das quantidades aceites)")
+def credit_return(return_id: str, data: CreditReturnIn, ctx: CompanyContext = Depends(ISSUE), db: Session = Depends(get_db)):
+    ret = _ret(db, ctx, return_id)
+    svc_ret.credit_return(db, ctx, ret, data)
+    return _ret_out(db, ret)
+
+
+@router.post("/returns/{return_id}/cancel", response_model=CustomerReturnOut, summary="Anular devolução (antes da inspecção)")
+def cancel_return(return_id: str, data: ReasonIn, ctx: CompanyContext = Depends(CANCEL), db: Session = Depends(get_db)):
+    return _ret_out(db, svc_ret.cancel_return(db, ctx, _ret(db, ctx, return_id), data.reason))
 
 
 # ---------------------------------------------------------------------------

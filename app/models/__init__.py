@@ -62,7 +62,7 @@ from app.models.purchasing import (
     RequisitionLine,
     Supplier,
 )
-from app.models.sales import SalesDocument, SalesDocumentLine
+from app.models.sales import CustomerReturn, CustomerReturnLine, SalesDocument, SalesDocumentLine
 from app.models.series import DocumentSeries
 from app.models.treasury import TreasuryAccount, TreasuryMovement, TreasuryTransfer
 from app.models.tenancy import Company, Tenant
@@ -112,6 +112,8 @@ __all__ = [
     "Project",
     "SalesDocument",
     "SalesDocumentLine",
+    "CustomerReturn",
+    "CustomerReturnLine",
     "Salesperson",
     "Supplier",
     "StockBalance",

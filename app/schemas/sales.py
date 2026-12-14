@@ -37,6 +37,7 @@ class SalesDocumentIn(BaseModel):
     project_id: str | None = None
     warehouse_id: str | None = Field(default=None, description="Armazém de reserva/expedição; omitido: o por omissão")
     payment_terms_days: int | None = Field(default=None, ge=0, le=365)
+    valid_until: date | None = Field(default=None, description="Prazo de validade da proposta")
     delivery_address: str | None = Field(default=None, max_length=400)
     reason: str | None = Field(default=None, max_length=300)
     notes: str | None = Field(default=None, max_length=1000)
@@ -142,6 +143,8 @@ class SalesDocumentOut(SalesDocumentSummaryOut):
     tax_total: Decimal
     retention_total: Decimal
     net_total: Decimal
+    valid_until: date | None
+    sent_at: datetime | None
     issued_at: datetime | None
     issued_by: str | None
     submitted_by: str | None
@@ -185,3 +188,68 @@ class SalesReportOut(BaseModel):
     currency: str
     rows: list[ReportRow]
     totals: ReportRow
+
+
+# --- Devoluções de cliente (§4.4) -------------------------------------------
+AcceptQty = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=4)]
+
+
+class ReturnLineIn(BaseModel):
+    source_line_id: str = Field(description="Linha da factura a devolver")
+    quantity: Qty
+
+
+class CustomerReturnIn(BaseModel):
+    source_document_id: str = Field(description="Factura (FT/FR) a devolver")
+    warehouse_id: str | None = Field(default=None, description="Armazém de entrada; omitido: o por omissão")
+    reason: str = Field(min_length=3, max_length=300)
+    notes: str | None = Field(default=None, max_length=1000)
+    lines: list[ReturnLineIn] = Field(min_length=1, max_length=500)
+
+
+class InspectLineIn(BaseModel):
+    line_id: str = Field(description="Linha da devolução")
+    accepted_quantity: AcceptQty
+
+
+class InspectIn(BaseModel):
+    lines: list[InspectLineIn] = Field(default_factory=list,
+                                       description="Quantidades aceites; linhas omitidas aceitam a totalidade devolvida")
+
+
+class CreditReturnIn(BaseModel):
+    series_id: str = Field(description="Série da nota de crédito")
+    issue_date: date | None = None
+
+
+class ReturnLineOut(ORMModel):
+    id: str
+    line_no: int
+    source_line_id: str
+    item_id: str
+    item_code: str
+    description: str
+    is_service: bool
+    quantity: Decimal
+    accepted_quantity: Decimal
+    unit_cost: Decimal
+
+
+class CustomerReturnOut(ORMModel):
+    id: str
+    doc_number: str | None
+    status: str
+    source_document_id: str
+    customer_id: str
+    customer_name: str
+    warehouse_id: str | None
+    credit_note_id: str | None
+    reason: str
+    notes: str | None
+    request_date: date
+    approved_at: datetime | None
+    received_at: datetime | None
+    inspected_at: datetime | None
+    credited_at: datetime | None
+    created_at: datetime
+    lines: list[ReturnLineOut]
