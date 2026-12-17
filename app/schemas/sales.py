@@ -145,6 +145,9 @@ class SalesDocumentOut(SalesDocumentSummaryOut):
     net_total: Decimal
     valid_until: date | None
     sent_at: datetime | None
+    # Assinatura fiscal SAF-T (AO): Hash completo e versão da chave (HashControl). "0" = não assinado.
+    hash: str | None = None
+    hash_control: str | None = None
     issued_at: datetime | None
     issued_by: str | None
     submitted_by: str | None

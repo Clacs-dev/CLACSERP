@@ -31,8 +31,14 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.1.0",
-    description="CLACS ERP — API. Fase 0: Fundação (organizações, empresas, utilizadores, permissões, séries e auditoria).",
+    version="0.9.0",
+    description=(
+        "CLACS ERP — API. Organizações, empresas, utilizadores, permissões e auditoria; "
+        "mestres, vendas, compras, inventário, contas correntes, tesouraria, contabilidade, RH e BI. "
+        "Conformidade fiscal (AO): requisitos da factura e assinatura SAF-T, 2.ª via e menções de "
+        "rectificação (DP 292/18); arquivo digital de documentos por ano/mês com integridade SHA-256, "
+        "recibos por email e links públicos de validação (DP 71/23, art. 26.º/27.º)."
+    ),
     lifespan=lifespan,
 )
 

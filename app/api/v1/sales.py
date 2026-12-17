@@ -4,14 +4,14 @@ from decimal import Decimal
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.catalog import SALES_DOC_TYPES
 from app.core.database import get_db
 from app.core.deps import CompanyContext, require_permission
 from app.core.errors import AppError
-from app.models import CostCenter, CustomerReturn, Customer, Item, Project, Salesperson, SalesDocument
+from app.models import Company, CostCenter, CustomerReturn, Customer, Item, Project, Salesperson, SalesDocument
 from app.schemas.common import Page
 from app.schemas.sales import (
     ConvertIn,
@@ -27,6 +27,8 @@ from app.schemas.sales import (
     SalesDocumentSummaryOut,
     SalesReportOut,
 )
+from app.services import saft
+from app.services import sales_print
 from app.services import sales as svc
 from app.services import sales_returns as svc_ret
 from app.services.lookup import get_in_company
@@ -53,6 +55,57 @@ def _out(db: Session, doc: SalesDocument) -> SalesDocumentOut:
 @router.get("/document-types", summary="Tipos de documento de venda e conversões permitidas")
 def document_types(_: CompanyContext = Depends(READ)):
     return {k: {"name": v.name, "fiscal": v.fiscal, "targets": list(v.targets)} for k, v in SALES_DOC_TYPES.items()}
+
+
+@router.get("/saft", summary="Exportar SAF-T (AO) de facturação (XML)")
+def export_saft(
+    year: int = Query(..., ge=2000, le=9999, description="Exercício fiscal"),
+    month: int | None = Query(None, ge=1, le=12, description="Mês (omisso = ano inteiro)"),
+    accounting: bool = Query(True, description="Incluir contabilidade (base I); False = só facturação (base F)"),
+    ctx: CompanyContext = Depends(require_permission("sales.reports.read")),
+    db: Session = Depends(get_db),
+):
+    company = db.get(Company, ctx.company.id)
+    xml = saft.build_saft(db, company, year, month, accounting=accounting)
+    suffix = f"{year}{month:02d}" if month else str(year)
+    filename = f"SAFT_AO_{company.nif or company.code}_{suffix}.xml"
+    return Response(
+        content=xml,
+        media_type="application/xml",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/documents/{doc_id}/pdf", summary="Imprimir documento de venda (PDF legal com QR)")
+def document_pdf(doc_id: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    doc = _doc(db, ctx, doc_id)
+    company = db.get(Company, ctx.company.id)
+    source = (
+        db.get(SalesDocument, doc.source_document_id)
+        if doc.doc_type in ("NC", "ND") and doc.source_document_id
+        else None
+    )
+    reprint = False
+    # Conta impressões dos documentos equivalentes emitidos: da 2.ª em diante é
+    # reimpressão e leva a menção «2.ª via» (DP 292/18, art. 8.º, n.º 5).
+    if doc.doc_number and doc.doc_type in sales_print.EQUIVALENTS:
+        db.execute(
+            update(SalesDocument)
+            .where(SalesDocument.id == doc.id)
+            .values(print_count=SalesDocument.print_count + 1)
+            .execution_options(synchronize_session=False)
+        )
+        db.commit()
+        db.refresh(doc)
+        reprint = doc.print_count > 1
+    pdf = sales_print.build_document_pdf(company, doc, source=source, reprint=reprint)
+    base = doc.doc_number or f"{doc.doc_type}-{doc.id}"
+    fname = f"{base}.pdf".replace(" ", "_").replace("/", "-")
+    return Response(
+        content=pdf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{fname}"'},
+    )
 
 
 @router.get("/documents", response_model=Page[SalesDocumentSummaryOut], summary="Listar documentos de venda")

@@ -9,6 +9,7 @@ from app.models.accounting import (
     JournalEntryLine,
 )
 from app.models.accounts import CollectionReminder, OpenItem, Settlement, SettlementAllocation
+from app.models.archive import DocumentArchive, DocumentShare, DocumentShareRecipient
 from app.models.audit import AuditLog
 from app.models.base import Base
 from app.models.events import DomainEvent
@@ -130,6 +131,9 @@ __all__ = [
     "Unit",
     "Warehouse",
     "AuditLog",
+    "DocumentArchive",
+    "DocumentShare",
+    "DocumentShareRecipient",
     "Base",
     "Company",
     "DocumentSeries",

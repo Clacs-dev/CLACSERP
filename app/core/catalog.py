@@ -69,6 +69,9 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     "hr.payroll.write": ("hr", "Processar, aprovar e fechar salários"),
     # --- Integrações e BI (Fase 8)
     "bi.read": ("bi", "Consultar indicadores, relatórios consolidados e exportações"),
+    # --- Arquivo digital de documentos fiscais (DP 71/23)
+    "archive.read": ("archive", "Consultar e exportar o arquivo digital de documentos"),
+    "archive.share": ("archive", "Gerar e revogar links públicos de validação de documentos"),
 }
 
 # Perfis criados em cada organização (doc. mestre §12.1).
@@ -100,6 +103,8 @@ SYSTEM_ROLES: dict[str, tuple[str, list[str]]] = {
             "sales.documents.approve",
             "sales.documents.cancel",
             "sales.reports.read",
+            "archive.read",
+            "archive.share",
         ],
     ),
     "warehouse": (
@@ -144,6 +149,8 @@ SYSTEM_ROLES: dict[str, tuple[str, list[str]]] = {
             "treasury.movements.write",
             "treasury.transfers.write",
             "accounting.read",
+            "archive.read",
+            "archive.share",
         ],
     ),
     "accountant": (

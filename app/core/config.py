@@ -36,6 +36,9 @@ class Settings(BaseSettings):
 
     # URL base do frontend (para os links de convite / reposição de senha).
     app_base_url: str = "http://localhost:5173"
+    # URL base PÚBLICA deste backend (para os links de validação de documentos).
+    # Vazio = usa app_base_url. Em produção definir para o domínio do backend.
+    public_base_url: str = ""
     invite_token_expire_hours: int = 168  # 7 dias
     reset_token_expire_hours: int = 2
 
@@ -47,6 +50,21 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from: str = "CLACS ERP <no-reply@clacs.local>"
     smtp_tls: bool = True
+
+    # --- SAF-T (AO) / Facturação (Decreto Presidencial 312/2018; XSD AO_1.01_01) ---
+    # Chave privada RSA (1024 bits) que assina os documentos. Em texto PEM (SAFT_PRIVATE_KEY)
+    # ou caminho para um ficheiro .pem (SAFT_PRIVATE_KEY_PATH). Sem chave, os documentos
+    # ficam com Hash="0" (ficheiro não assinado) e o SAF-T não é válido para a AGT.
+    saft_private_key: str = ""
+    saft_private_key_path: str = ""
+    # Versão da chave usada no campo HashControl ("0" = programa não validado pela AGT).
+    saft_key_version: str = "0"
+    # Metadados do produtor de software para o Header do SAF-T.
+    saft_software_validation_number: str = "0"  # nº de certificação AGT (padrão \d+/AGT/\d{4}); "0" = não validado
+    saft_product_id: str = "CLACS ERP/CLACS"     # formato "nome do produto/produtor"
+    saft_product_version: str = "1.0"
+    saft_tax_entity: str = "Global"              # estabelecimento/entidade a que respeita o ficheiro
+    saft_product_company_tax_id: str = "999999999"  # NIF do produtor do software
 
     @property
     def cors_origin_list(self) -> list[str]:

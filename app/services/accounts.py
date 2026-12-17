@@ -16,6 +16,7 @@ from app.core.deps import CompanyContext
 from app.core.errors import AppError
 from app.models import (
     CollectionReminder,
+    Company,
     Customer,
     DomainEvent,
     OpenItem,
@@ -26,7 +27,7 @@ from app.models import (
 )
 from app.models.base import utcnow
 from app.models import TreasuryAccount
-from app.services import audit, events, exchange, treasury
+from app.services import archive, audit, events, exchange, treasury
 from app.services.lookup import get_in_company
 from app.services.series import allocate_number, ensure_series
 
@@ -188,6 +189,16 @@ def _finalize_settlement(db: Session, ctx: CompanyContext, settlement: Settlemen
                     "party_id": settlement.party_id, "party_type": settlement.party_type,
                     "amount": str(settlement.amount), "date": settlement.settlement_date.isoformat(),
                     "account_type": account_type, "doc_number": settlement.doc_number})
+    # Arquivo digital do recibo/pagamento e, nos recebimentos, envio do recibo ao cliente (DP 71/23).
+    company = db.get(Company, ctx.company.id)
+    if settlement.kind == "receipt":
+        customer = db.get(Customer, settlement.party_id)
+        arch = archive.archive_settlement(db, company, settlement, party_nif=customer.nif if customer else None)
+        if customer and customer.email:
+            archive.email_receipt(customer.email, company, arch, archive.get_pdf(arch))
+    else:
+        supplier = db.get(Supplier, settlement.party_id)
+        archive.archive_settlement(db, company, settlement, party_nif=supplier.nif if supplier else None)
 
 
 def approve_payment(db: Session, ctx: CompanyContext, settlement: Settlement) -> Settlement:

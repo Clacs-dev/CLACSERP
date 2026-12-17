@@ -7,5 +7,7 @@ pydantic-settings>=2.6
 email-validator>=2.2
 pyjwt>=2.10
 bcrypt>=4.2
+cryptography>=43
+reportlab>=4.2
 python-multipart>=0.0.18
 python-dotenv>=1.0

@@ -65,6 +65,13 @@ class SalesDocument(IdMixin, TimestampMixin, CompanyMixin, Base):
     retention_total: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
     net_total: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
 
+    # Assinatura fiscal SAF-T (AO): cadeia de Hash por série, fixada na emissão (§ facturação / DP 312/2018).
+    hash: Mapped[str | None] = mapped_column(String(172))
+    hash_control: Mapped[str | None] = mapped_column(String(70))
+    # Nº de impressões do documento fiscal. A 1.ª é o original; as seguintes levam a
+    # menção «2.ª via, em conformidade com o original» (DP 292/18, art. 8.º, n.º 5).
+    print_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default="0")
+
     submitted_by: Mapped[str | None] = mapped_column(String(36))
     approved_by: Mapped[str | None] = mapped_column(String(36))
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

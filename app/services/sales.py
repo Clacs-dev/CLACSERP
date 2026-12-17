@@ -16,6 +16,7 @@ from app.core.clock import today
 from app.core.deps import CompanyContext
 from app.core.errors import AppError
 from app.models import (
+    Company,
     CostCenter,
     Customer,
     DocumentSeries,
@@ -29,7 +30,7 @@ from app.models import (
 )
 from app.models.base import utcnow
 from app.schemas.sales import ConvertIn, SalesDocumentIn, SalesLineIn
-from app.services import accounts, audit, events, inventory
+from app.services import accounts, archive, audit, events, inventory, saft
 from app.services.series import allocate_number
 
 CENT = Decimal("0.01")
@@ -388,6 +389,8 @@ def _finalize(db: Session, ctx: CompanyContext, doc: SalesDocument, cfg: SalesDo
     doc.status = cfg.issued_status
     doc.issued_at = utcnow()
     doc.issued_by = ctx.user.id
+    # Assinatura fiscal SAF-T (AO): cadeia de Hash por série, fixada agora (facturação / DP 312/2018).
+    saft.stamp_signature(db, doc)
 
     event_type = {
         "ECL": "SalesOrderApproved",
@@ -427,6 +430,9 @@ def _finalize(db: Session, ctx: CompanyContext, doc: SalesDocument, cfg: SalesDo
     # Inventários reage na mesma transacção: a encomenda reserva, a guia dá baixa (e pode bloquear por falta de stock).
     inventory.on_sales_document_issued(db, ctx, doc)
     _stamp_cost(db, ctx, doc)
+    # Arquivo digital do documento fiscal emitido, organizado por ano/mês (DP 71/23, art. 26.º).
+    if doc.doc_type in ("FT", "FR", "NC", "ND", "GR"):
+        archive.archive_sales_document(db, db.get(Company, ctx.company.id), doc)
     log_action(db, ctx, "issue", doc, {"doc_number": doc.doc_number, "total": str(doc.total)})
     return doc
 

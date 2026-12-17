@@ -13,6 +13,7 @@ from app.core.clock import today
 from app.core.deps import CompanyContext
 from app.core.errors import AppError
 from app.models import (
+    Company,
     GoodsReceipt,
     GoodsReceiptLine,
     Item,
@@ -28,7 +29,7 @@ from app.models import (
     TaxCode,
 )
 from app.models.base import utcnow
-from app.services import accounts, audit, events, inventory
+from app.services import accounts, archive, audit, events, inventory
 from app.services.lookup import ensure_unique_code, get_in_company
 from app.services.series import allocate_number, ensure_series
 
@@ -388,6 +389,8 @@ def validate_invoice(db: Session, ctx: CompanyContext, invoice: PurchaseInvoice)
         "order_id": invoice.order_id,
     })
     accounts.apply_event(db, ctx, ev)
+    # Arquivo digital do registo da factura de fornecedor (DP 71/23, art. 26.º).
+    archive.archive_purchase_invoice(db, db.get(Company, ctx.company.id), invoice, db.get(Supplier, invoice.supplier_id))
     _log(db, ctx, "validate", "purchase_invoice", invoice.id, {"doc_number": invoice.doc_number, "total": str(invoice.total)})
     return invoice
 
