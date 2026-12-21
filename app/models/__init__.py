@@ -59,13 +59,26 @@ from app.models.purchasing import (
     PurchaseOrderLine,
     PurchaseReturn,
     PurchaseReturnLine,
+    Quotation,
+    QuotationLine,
+    QuotationRequest,
+    QuotationRequestLine,
+    QuotationSupplier,
     Requisition,
     RequisitionLine,
     Supplier,
 )
 from app.models.sales import CustomerReturn, CustomerReturnLine, SalesDocument, SalesDocumentLine
 from app.models.series import DocumentSeries
-from app.models.treasury import TreasuryAccount, TreasuryMovement, TreasuryTransfer
+from app.models.treasury import (
+    BankStatement,
+    BankStatementLine,
+    CashSession,
+    ReconciliationMatch,
+    TreasuryAccount,
+    TreasuryMovement,
+    TreasuryTransfer,
+)
 from app.models.tenancy import Company, Tenant
 
 __all__ = [
@@ -105,6 +118,11 @@ __all__ = [
     "PurchaseInvoiceLine",
     "PurchaseReturn",
     "PurchaseReturnLine",
+    "Quotation",
+    "QuotationLine",
+    "QuotationRequest",
+    "QuotationRequestLine",
+    "QuotationSupplier",
     "PurchaseOrder",
     "PurchaseOrderLine",
     "Requisition",
@@ -125,6 +143,10 @@ __all__ = [
     "StockTransferLine",
     "Currency",
     "TaxCode",
+    "BankStatement",
+    "BankStatementLine",
+    "CashSession",
+    "ReconciliationMatch",
     "TreasuryAccount",
     "TreasuryMovement",
     "TreasuryTransfer",

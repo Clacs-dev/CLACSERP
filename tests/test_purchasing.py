@@ -154,3 +154,25 @@ def test_invoice_validate_emits_event_and_blocks_duplicate(api, setup, session_f
     with session_factory() as db:
         ev = db.scalars(select(DomainEvent).where(DomainEvent.aggregate_id == inv["id"])).all()
         assert [e.event_type for e in ev] == ["PurchaseInvoiceValidated"]
+
+
+def test_partial_invoice_tracks_order_and_blocks_excess(api, setup):
+    order = _order(api, setup, "10", "600")
+
+    def invoice(number, qty=None):
+        body = {"supplier_id": setup["supplier"]["id"], "supplier_invoice_number": number, "order_id": order["id"]}
+        if qty:
+            body["lines"] = [{"item_id": setup["goods"]["id"], "quantity": qty, "unit_price": "600"}]
+        return api.post("/purchasing/invoices", body)
+
+    first, second = invoice("F-1", "4").json(), invoice("F-2", "7").json()
+    api.ok("post", f"/purchasing/invoices/{first['id']}/validate")
+    assert D(api.ok("get", f"/purchasing/orders/{order['id']}")["lines"][0]["qty_invoiced"]) == 4
+
+    # a segunda cabia quando foi criada, mas já não cabe ao validar
+    r = api.post(f"/purchasing/invoices/{second['id']}/validate")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "purchasing.over_invoice"
+    r = invoice("F-3", "7")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "purchasing.over_invoice"
+    # sem linhas, factura só o que falta
+    assert D(invoice("F-4").json()["lines"][0]["quantity"]) == 6

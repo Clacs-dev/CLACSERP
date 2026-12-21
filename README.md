@@ -69,7 +69,7 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 - **Integração com Vendas** (na mesma transacção da emissão, pelos eventos de §11.4): emitir a **encomenda (ECL)** reserva o stock disponível; emitir a **guia (GR)** dá baixa física e liberta a reserva; **anular a guia** repõe o stock e volta a reservar na encomenda.
 - Transferências entre armazéns passam pelo armazém de **trânsito** (expedir → receber), levando o custo da origem ao destino.
 
-**Inventário físico (contagens):** `GET/POST /inventory/counts`, `POST .../record`, `.../approve`, `.../cancel`. Abre-se uma contagem (fotografa o stock do sistema sem o alterar), registam-se as quantidades contadas e, ao **aprovar**, gera-se o movimento de acerto que corrige a quantidade (o custo médio mantém-se) — §8.4/§17.3.
+**Inventário físico (contagens):** `GET/POST /inventory/counts`, `POST .../record`, `.../approve`, `.../cancel`. Abre-se uma contagem (fotografa o stock do sistema sem o alterar), registam-se as quantidades contadas e, ao **aprovar** (outro utilizador: quem registou quantidades com diferença não pode aprovar o acerto), gera-se o movimento de acerto que corrige a quantidade (o custo médio mantém-se) — §8.4/§17.3.
 
 **Ainda não incluído (Fase 2b):** lotes, números de série, validade e valorização FIFO.
 
@@ -79,11 +79,13 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 |---|---|
 | Fornecedores | `GET/POST /purchasing/suppliers`, `GET/PATCH /purchasing/suppliers/{id}` |
 | Requisições | `GET/POST /purchasing/requisitions`, `POST .../submit`, `.../decision` |
+| Pedidos de cotação | `GET/POST /purchasing/quotation-requests`, `POST .../send`, `.../suppliers`, `.../decline`, `.../quotations`, `GET .../comparison`, `POST .../order`, `.../close`, `.../cancel` |
+| Propostas | `PUT /purchasing/quotations/{id}`, `POST .../scores`, `.../select` |
 | Encomendas | `GET/POST /purchasing/orders`, `GET /orders/{id}`, `POST .../issue`, `.../cancel` |
 | Recepções | `POST /purchasing/orders/{id}/receipts`, `GET /purchasing/receipts`, `POST .../confirm`, `.../cancel` |
 | Facturas de fornecedor | `GET/POST /purchasing/invoices`, `POST .../validate`, `.../cancel` |
 
-**Fluxo:** requisição (aprovação interna) → encomenda → recepção → factura do fornecedor.
+**Fluxo:** requisição (aprovação interna) → pedido de cotação (opcional) → encomenda → recepção → factura do fornecedor.
 
 **Regras principais:**
 - A **recepção confirmada dá entrada no stock** (via Inventários), ao custo da compra (preço líquido de desconto), e actualiza o custo médio do artigo.
@@ -91,7 +93,9 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 - **Fornecedor inactivo** não recebe encomendas novas.
 - **Factura duplicada** (mesmo fornecedor + número) é bloqueada.
 - **Validar a factura** gera o evento `PurchaseInvoiceValidated` (outbox), que as Contas Correntes (Fase 4) vão consumir para criar a obrigação de pagamento.
-- Totais calculados no servidor; numeração por série `REQ`, `ECF`, `VGR`, `VFT`, `VDV`.
+- Totais calculados no servidor; numeração por série `REQ`, `PCT`, `ECF`, `VGR`, `VFT`, `VDV`.
+
+**Cotações:** o pedido copia as linhas da requisição aprovada (ou recebe linhas próprias), abre-se aos fornecedores convidados e recebe uma proposta por fornecedor. A comparação é ponderada (preço 50, prazo 15, garantia 10, qualidade 10, conformidade 10, histórico 5 por omissão; os pesos definem-se em cada pedido e somam 100), feita na moeda base e sem imposto. Preço, prazo e garantia pontuam-se automaticamente; os outros critérios são dados pelo comprador (0-100). Propostas incompletas ou caducadas não podem ser seleccionadas, e escolher outra que não a recomendada **exige justificação**. A encomenda nasce em rascunho com os preços da proposta.
 
 **Devoluções a fornecedor:** `GET/POST /purchasing/returns`, `.../confirm`, `.../cancel`. Confirmar a devolução **dá saída do stock** (ao custo médio, bloqueando se não houver existências) e emite `PurchaseReturnConfirmed`, que: nas Contas Correntes cria um documento em aberto **negativo** (reduz o que se deve ao fornecedor) e na Contabilidade lança o **reverso da compra** (debita Fornecedores, credita Compras e IVA dedutível).
 
@@ -144,6 +148,8 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 | Posição de liquidez | `GET /treasury/position` (por moeda) |
 | Movimentos | `GET/POST /treasury/movements`, `POST .../confirm`, `.../reconcile`, `.../cancel` |
 | Transferências internas | `GET/POST /treasury/transfers`, `POST .../execute`, `.../cancel` |
+| Sessões de caixa | `GET/POST /treasury/cash-sessions`, `POST .../reinforce`, `.../withdraw`, `.../count`, `.../resume`, `.../close` |
+| Extractos e reconciliação | `GET/POST /treasury/bank-statements`, `POST .../auto-match`, `.../matches`, `.../lines/{id}/movement`, `.../validate`, `.../close`, `.../cancel`, `DELETE .../matches/{id}` |
 
 **Como funciona:**
 - Contas de **banco** ou **caixa**, cada uma com saldo inicial e **saldo actual** (= inicial + movimentos confirmados).
@@ -151,7 +157,15 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 - **Transferências internas** (inclui depósitos e levantamentos) movem dinheiro entre contas, com encargos opcionais; ao executar, geram os movimentos nas duas contas.
 - **Ligação às Contas Correntes:** ao registar um recebimento ou pagamento pode indicar-se a **conta de tesouraria** (`account_id`); o dinheiro entra/sai de facto, com um movimento confirmado ligado à liquidação.
 
-**Ainda não incluído (Fase 5b):** sessões de caixa (abertura/fecho/sangria), importação de extractos (CSV/OFX) e correspondência automática, fluxo de caixa previsional e aprovações de pagamento.
+**Sessões de caixa:** abre-se com o fundo contado, que tem de coincidir com o saldo da caixa. Durante a sessão fazem-se reforços (`reinforce`) e sangrias (`withdraw`). `count` regista o dinheiro contado, por valor total ou por notas e moedas, e **suspende os movimentos** até fechar ou desistir (`resume`). Ao fechar, uma diferença exige justificação e gera o movimento que acerta a caixa. Com `requires_session` activo na conta, a caixa só aceita movimentos com sessão aberta; por omissão está desligado.
+
+**Reconciliação bancária:** importa-se o extracto em **CSV** (colunas Data e Valor, ou Débito e Crédito) ou **OFX**, em `multipart/form-data`. Se o ficheiro não trouxer o saldo final, indica-se em `closing_balance`. São recusados ficheiros repetidos, períodos sobrepostos e saldos que não continuam o extracto anterior.
+- `auto-match` liga por valor e referência e depois por valor e data (tolerância de 3 dias, ajustável). Havendo mais de uma hipótese, não escolhe: fica para conferir à mão. À mão podem juntar-se várias linhas e movimentos, desde que a soma seja igual.
+- Comissões e juros que só o banco conhece registam-se a partir da própria linha.
+- `validate` exige todas as linhas conferidas e compara o saldo do banco com o saldo reconciliado. Havendo diferença, só se encerra com justificação. O fecho emite `BankStatementReconciled`.
+- Numa conta que já tinha movimentos antes do primeiro extracto, marque primeiro os antigos como reconciliados (`/movements/{id}/reconcile`).
+
+**Ainda não incluído:** extractos em XLSX, contabilização automática de quebras, comissões e juros, e fluxo de caixa previsional.
 
 ### Fase 6 — Contabilidade (módulo de evolução)
 
@@ -219,7 +233,8 @@ Os ciclos de compra e de venda estão ligados de ponta a ponta pelos eventos do 
 - **Efeitos automáticos:** a guia dá baixa de stock e a encomenda reserva (Inventários); a recepção confirmada dá entrada de stock ao custo (Inventários); as facturas criam documentos em aberto (Contas Correntes); os recebimentos/pagamentos movem dinheiro (Tesouraria) e liquidam os documentos.
 - **Contabilização (`POST /accounting/sync`):** facturas de venda/compra e **recebimentos/pagamentos** geram lançamentos automáticos, pelo mapeamento de contas (inclui caixa/banco e diário de tesouraria). Consumidor idempotente, por `accounting_event_log`.
 - **Limite de crédito:** a emissão de encomenda/factura é bloqueada se levar o saldo a receber do cliente acima do seu `credit_limit`.
-- **Idempotência:** qualquer POST pode trazer o cabeçalho `Idempotency-Key`; repetir o pedido com a mesma chave devolve a resposta guardada (`X-Idempotent-Replay: true`) sem reexecutar — não duplica movimentos financeiros nem de stock. A chave é isolada por empresa.
+- **Idempotência:** qualquer POST pode trazer o cabeçalho `Idempotency-Key`; repetir o pedido com a mesma chave devolve a resposta guardada (`X-Idempotent-Replay: true`) sem reexecutar — não duplica movimentos financeiros nem de stock. A chave é isolada por empresa e fica reservada enquanto o primeiro pedido corre: um duplo clique recebe **409 `idempotency.in_progress`**. Se o pedido falhar, a chave é libertada.
+- **Concorrência:** saldos (stock, tesouraria, documentos em aberto) e documentos com efeitos têm uma versão (`lock_version`) verificada em cada gravação. Se dois pedidos simultâneos mexerem no mesmo registo, o segundo recebe **409 `concurrency.conflict`** e nada do que fez é gravado: basta repetir. Modelos novos com saldo ou estado devem usar `VersionMixin`.
 
 - **Aprovação de pagamentos (segregação de funções, §12.2):** cada empresa tem um `payment_approval_limit`. Um pagamento a fornecedor acima desse valor fica `pending_approval` — não é numerado, não liquida documentos nem move tesouraria — até alguém **diferente de quem o registou** o aprovar em `POST /accounts/payments/{id}/approve` (permissão `accounts.payments.approve`). Só então se aplicam as alocações, se move o dinheiro e se emite o evento para a Contabilidade. Limite 0 = sem aprovação.
 

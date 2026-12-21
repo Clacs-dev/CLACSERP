@@ -2,8 +2,8 @@
 
 Contas (bancos e caixas) com saldo; movimentos confirmados afectam o saldo; transferências internas
 movem dinheiro entre contas; reconciliação marca o movimento como conferido com o extracto.
-Caixas não podem ficar negativas (os bancos admitem descoberto). Sessões de caixa e importação de
-extractos ficam para a Fase 5b.
+Caixas não podem ficar negativas (os bancos admitem descoberto). Sessões de caixa em `cash.py`;
+importação de extractos e reconciliação bancária em `reconciliation.py`.
 """
 
 from decimal import ROUND_HALF_UP, Decimal
@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.clock import today
 from app.core.deps import CompanyContext
 from app.core.errors import AppError
-from app.models import TreasuryAccount, TreasuryMovement, TreasuryTransfer
+from app.models import CashSession, TreasuryAccount, TreasuryMovement, TreasuryTransfer
 from app.models.base import utcnow
 from app.services import audit
 from app.services.lookup import ensure_unique_code, get_in_company
@@ -54,8 +54,13 @@ def create_account(db: Session, ctx: CompanyContext, data) -> TreasuryAccount:
 
 def update_account(db: Session, ctx: CompanyContext, account: TreasuryAccount, data) -> TreasuryAccount:
     ensure_unique_code(db, TreasuryAccount, ctx.company.id, data.code, "conta", exclude_id=account.id)
+    if active_session(db, account.id) and (data.status != "active" or data.account_type != "cash"):
+        raise AppError("treasury.session_active", "Feche primeiro a sessão desta caixa.", 409, "status")
     # o saldo inicial e o actual não se alteram por aqui (só código, nome, dados bancários, estado)
-    for field, value in data.model_dump(exclude={"opening_balance", "opening_date"}).items():
+    exclude = {"opening_balance", "opening_date"}
+    if "requires_session" not in data.model_fields_set:
+        exclude.add("requires_session")  # omitir o campo não pode desligar o controlo
+    for field, value in data.model_dump(exclude=exclude).items():
         setattr(account, field, value)
     account.updated_by = ctx.user.id
     _log(db, ctx, "update", "treasury_account", account.id, {"code": account.code})
@@ -67,6 +72,27 @@ def _active_account(db: Session, ctx: CompanyContext, account_id: str, field: st
     if account.status != "active":
         raise AppError("treasury.account_inactive", f"A conta {account.code} não está activa.", 422, field)
     return account
+
+
+def active_session(db: Session, account_id: str) -> CashSession | None:
+    """Sessão aberta ou em conferência da caixa, se houver."""
+    return db.scalar(select(CashSession).where(CashSession.account_id == account_id, CashSession.status != "closed"))
+
+
+def _session_for(db: Session, account: TreasuryAccount) -> CashSession | None:
+    """Sessão em que o movimento fica registado. Recusa se a caixa estiver fechada ou em conferência.
+
+    Corre sempre depois de carregar a conta: abrir e conferir também alteram a versão da conta, por isso
+    uma conferência simultânea provoca `concurrency.conflict` em vez de um movimento por contar.
+    """
+    if account.account_type != "cash":
+        return None
+    session = active_session(db, account.id)
+    if session is not None and session.status == "counting":
+        raise AppError("treasury.cash_counting", f"A caixa {account.code} está em conferência.", 409)
+    if session is None and account.requires_session:
+        raise AppError("treasury.cash_closed", f"A caixa {account.code} está fechada: abra uma sessão.", 409)
+    return session
 
 
 def _apply(account: TreasuryAccount, direction: int, amount: Decimal) -> None:
@@ -103,7 +129,9 @@ def confirm_movement(db: Session, ctx: CompanyContext, mov: TreasuryMovement) ->
     if mov.status != "draft":
         raise AppError("treasury.not_draft", "Só se confirmam movimentos em rascunho.", 409)
     account = db.get(TreasuryAccount, mov.account_id)
+    session = _session_for(db, account)
     _apply(account, mov.direction, mov.amount)
+    mov.cash_session_id = session.id if session else None
     allocated = _num(db, ctx, "TM", mov.movement_date.year)
     mov.number, mov.doc_number = allocated.number, allocated.formatted
     mov.status, mov.confirmed_at, mov.confirmed_by = "confirmed", utcnow(), ctx.user.id
@@ -185,12 +213,17 @@ def cancel_transfer(db: Session, ctx: CompanyContext, transfer: TreasuryTransfer
 # ---------------------------------------------------------------------------
 def _post(db: Session, ctx: CompanyContext, account: TreasuryAccount, direction: int, amount: Decimal,
           category: str, description: str, source_id: str, reference: str | None,
-          source_type: str = "transfer", counterparty: str | None = None) -> TreasuryMovement:
+          source_type: str = "transfer", counterparty: str | None = None, movement_date=None,
+          session: CashSession | None = None) -> TreasuryMovement:
+    """`session` só se indica no acerto de fecho, que é lançado com a caixa em conferência."""
+    session = session or _session_for(db, account)
     _apply(account, direction, money(amount))
-    allocated = _num(db, ctx, "TM", today().year)
+    movement_date = movement_date or today()
+    allocated = _num(db, ctx, "TM", movement_date.year)
     mov = TreasuryMovement(
         tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, account_id=account.id, direction=direction,
-        category=category, status="confirmed", movement_date=today(), amount=money(amount), description=description,
+        category=category, status="confirmed", movement_date=movement_date, amount=money(amount), description=description,
+        cash_session_id=session.id if session else None,
         counterparty=counterparty, reference=reference, source_type=source_type, source_id=source_id,
         number=allocated.number, doc_number=allocated.formatted, confirmed_at=utcnow(), confirmed_by=ctx.user.id,
     )

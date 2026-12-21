@@ -23,6 +23,7 @@ class AccountIn(BaseModel):
     opening_balance: Signed = Decimal(0)
     opening_date: date | None = None
     status: Literal["active", "inactive"] = "active"
+    requires_session: bool = False  # caixas: só aceita movimentos com sessão aberta
 
 
 class AccountOut(ORMModel):
@@ -37,6 +38,7 @@ class AccountOut(ORMModel):
     opening_balance: Decimal
     current_balance: Decimal
     status: str
+    requires_session: bool
 
 
 # ---------- Movimentos ----------
@@ -67,6 +69,8 @@ class MovementOut(ORMModel):
     source_type: str
     source_id: str | None
     reconciled_at: datetime | None
+    cash_session_id: str | None
+    match_id: str | None
 
 
 # ---------- Transferências ----------
@@ -102,3 +106,93 @@ class PositionOut(BaseModel):
 
 class ReasonIn(BaseModel):
     reason: str | None = Field(default=None, max_length=300)
+
+
+# ---------- Sessões de caixa ----------
+class CashSessionIn(BaseModel):
+    account_id: str
+    opening_amount: Signed  # fundo contado na abertura
+    notes: str | None = Field(default=None, max_length=300)
+
+
+class CashMoveIn(BaseModel):
+    other_account_id: str  # de onde vem o reforço ou para onde vai a sangria
+    amount: Amount
+    reference: str | None = Field(default=None, max_length=60)
+    notes: str | None = Field(default=None, max_length=300)
+
+
+class DenominationIn(BaseModel):
+    value: Amount
+    quantity: int = Field(ge=0, le=1_000_000)
+
+
+class CashCountIn(BaseModel):
+    counted_amount: Signed | None = None
+    denominations: list[DenominationIn] = Field(default=[], max_length=50)
+
+
+class CashSessionOut(ORMModel):
+    id: str
+    doc_number: str | None
+    account_id: str
+    status: str
+    opened_at: datetime
+    opened_by: str
+    opening_amount: Decimal
+    total_in: Decimal
+    total_out: Decimal
+    expected_amount: Decimal
+    counted_amount: Decimal | None
+    counted_by: str | None
+    denominations: list[dict] | None
+    difference: Decimal
+    difference_reason: str | None
+    difference_movement_id: str | None
+    closed_at: datetime | None
+    closed_by: str | None
+    notes: str | None
+
+
+# ---------- Reconciliação bancária ----------
+class StatementLineOut(ORMModel):
+    id: str
+    line_no: int
+    line_date: date
+    amount: Decimal
+    description: str | None
+    reference: str | None
+    match_id: str | None
+
+
+class StatementSummary(ORMModel):
+    id: str
+    account_id: str
+    file_name: str
+    file_format: str
+    period_start: date
+    period_end: date
+    opening_balance: Decimal
+    closing_balance: Decimal
+    status: str
+    difference: Decimal | None
+    difference_reason: str | None
+    closed_at: datetime | None
+    closed_by: str | None
+
+
+class StatementOut(StatementSummary):
+    pending_lines: int
+    reconciled_balance: Decimal
+    lines: list[StatementLineOut]
+    outstanding_movements: list[MovementOut]  # confirmados no ERP que o banco ainda não mostra
+
+
+class MatchIn(BaseModel):
+    line_ids: list[str] = Field(min_length=1, max_length=200)
+    movement_ids: list[str] = Field(min_length=1, max_length=200)
+
+
+class BankMovementIn(BaseModel):
+    category: Literal["fee", "interest", "manual"]
+    description: str | None = Field(default=None, max_length=300)

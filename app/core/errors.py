@@ -3,7 +3,8 @@
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.orm.exc import StaleDataError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.context import get_correlation_id
@@ -23,7 +24,28 @@ def error_response(status_code: int, code: str, message: str, field: str | None 
     return JSONResponse(status_code=status_code, content={"error": body})
 
 
+def _is_contention(exc: OperationalError) -> bool:
+    """Bloqueio por outro pedido: SQLite ocupado; PostgreSQL deadlock, serialização ou lock_timeout."""
+    sqlstate = getattr(exc.orig, "sqlstate", None)
+    return sqlstate in ("40001", "40P01", "55P03") or "database is locked" in str(exc.orig)
+
+
+def _conflict_response() -> JSONResponse:
+    return error_response(409, "concurrency.conflict",
+                          "Outra operação alterou estes dados ao mesmo tempo. Nada foi gravado: tente novamente.")
+
+
 def register_error_handlers(app: FastAPI) -> None:
+    @app.exception_handler(StaleDataError)
+    async def _stale(_: Request, exc: StaleDataError):
+        return _conflict_response()
+
+    @app.exception_handler(OperationalError)
+    async def _operational(_: Request, exc: OperationalError):
+        if not _is_contention(exc):
+            raise exc
+        return _conflict_response()
+
     @app.exception_handler(AppError)
     async def _app_error(_: Request, exc: AppError):
         return error_response(exc.status_code, exc.code, exc.message, exc.field)

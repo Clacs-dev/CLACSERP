@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.schemas.common import ORMModel
 
@@ -86,6 +86,195 @@ class RequisitionOut(ORMModel):
     lines: list[RequisitionLineOut]
 
 
+# ---------- Pedidos de cotação ----------
+class QuotationWeights(BaseModel):
+    """Pesos (%) da comparação ponderada; têm de somar 100."""
+
+    price: Pct = Decimal(50)
+    delivery: Pct = Decimal(15)
+    warranty: Pct = Decimal(10)
+    quality: Pct = Decimal(10)
+    compliance: Pct = Decimal(10)
+    history: Pct = Decimal(5)
+
+    @model_validator(mode="after")
+    def _sum_100(self):
+        if self.price + self.delivery + self.warranty + self.quality + self.compliance + self.history != 100:
+            raise ValueError("Os pesos têm de somar 100.")
+        return self
+
+
+class QuotationRequestLineIn(BaseModel):
+    item_id: str
+    quantity: Qty
+    specification: str | None = Field(default=None, max_length=500)
+
+
+class QuotationRequestIn(BaseModel):
+    requisition_id: str | None = None
+    request_date: date | None = None
+    deadline: date
+    delivery_location: str | None = Field(default=None, max_length=300)
+    terms: str | None = Field(default=None, max_length=1000)
+    weights: QuotationWeights = Field(default_factory=QuotationWeights)
+    supplier_ids: list[str] = []
+    lines: list[QuotationRequestLineIn] = []  # vazio com requisição = as linhas da requisição
+
+
+class QuotationInviteIn(BaseModel):
+    supplier_id: str
+
+
+class QuotationDeclineIn(BaseModel):
+    supplier_id: str
+    reason: str | None = Field(default=None, max_length=300)
+
+
+class QuotationRequestLineOut(ORMModel):
+    id: str
+    line_no: int
+    item_id: str
+    item_code: str
+    description: str
+    quantity: Decimal
+    specification: str | None
+
+
+class QuotationSupplierOut(ORMModel):
+    supplier_id: str
+    status: str
+
+
+class QuotationRequestOut(ORMModel):
+    id: str
+    number: int | None
+    doc_number: str | None
+    status: str
+    requisition_id: str | None
+    request_date: date
+    deadline: date
+    delivery_location: str | None
+    terms: str | None
+    weight_price: Decimal
+    weight_delivery: Decimal
+    weight_warranty: Decimal
+    weight_quality: Decimal
+    weight_compliance: Decimal
+    weight_history: Decimal
+    sent_at: datetime | None
+    selected_at: datetime | None
+    selection_reason: str | None
+    reason: str | None
+    lines: list[QuotationRequestLineOut]
+    suppliers: list[QuotationSupplierOut]
+
+
+class QuotationLineIn(BaseModel):
+    request_line_id: str
+    unit_price: Price
+    discount_pct: Pct = Decimal(0)
+    tax_code_id: str | None = None
+
+
+class QuotationUpdate(BaseModel):
+    supplier_reference: str | None = Field(default=None, max_length=60)
+    received_date: date | None = None
+    valid_until: date | None = None
+    delivery_days: int = Field(ge=0, le=3650)
+    warranty_months: int = Field(default=0, ge=0, le=600)
+    payment_terms_days: int | None = Field(default=None, ge=0, le=365)
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    exchange_rate: Decimal | None = Field(default=None, gt=0)
+    notes: str | None = Field(default=None, max_length=1000)
+    lines: list[QuotationLineIn] = Field(min_length=1)
+
+
+class QuotationIn(QuotationUpdate):
+    supplier_id: str
+
+
+class QuotationScoresIn(BaseModel):
+    quality_score: Pct | None = None
+    compliance_score: Pct | None = None
+    history_score: Pct | None = None
+
+
+class QuotationLineOut(ORMModel):
+    id: str
+    request_line_id: str
+    item_id: str
+    item_code: str
+    description: str
+    quantity: Decimal
+    unit_price: Decimal
+    discount_pct: Decimal
+    tax_rate: Decimal
+    base_amount: Decimal
+    tax_amount: Decimal
+
+
+class QuotationOut(ORMModel):
+    id: str
+    request_id: str
+    supplier_id: str
+    status: str
+    supplier_reference: str | None
+    received_date: date
+    valid_until: date | None
+    delivery_days: int
+    warranty_months: int
+    payment_terms_days: int
+    currency: str
+    exchange_rate: Decimal
+    gross_total: Decimal
+    discount_total: Decimal
+    tax_base: Decimal
+    tax_total: Decimal
+    total: Decimal
+    quality_score: Decimal | None
+    compliance_score: Decimal | None
+    history_score: Decimal | None
+    notes: str | None
+    lines: list[QuotationLineOut]
+
+
+class QuotationComparisonRow(BaseModel):
+    quotation_id: str
+    supplier_id: str
+    supplier_name: str
+    status: str
+    currency: str
+    total: Decimal
+    net_total_base: Decimal
+    delivery_days: int
+    warranty_months: int
+    payment_terms_days: int
+    valid_until: date | None
+    late: bool
+    eligible: bool
+    problems: list[str]
+    missing_scores: list[str]
+    scores: dict[str, Decimal] | None
+    weighted_score: Decimal | None
+    rank: int | None
+
+
+class QuotationComparisonOut(BaseModel):
+    request_id: str
+    doc_number: str | None
+    status: str
+    weights: dict[str, Decimal]
+    average_net_base: Decimal | None
+    saving_vs_average: Decimal | None
+    recommended_quotation_id: str | None
+    quotations: list[QuotationComparisonRow]
+
+
+class QuotationOrderIn(BaseModel):
+    warehouse_id: str
+    order_date: date | None = None
+
+
 # ---------- Encomendas ----------
 class OrderLineIn(BaseModel):
     item_id: str
@@ -132,6 +321,7 @@ class OrderOut(ORMModel):
     supplier_name: str | None
     warehouse_id: str
     requisition_id: str | None
+    quotation_id: str | None
     order_date: date
     expected_date: date | None
     currency: str
@@ -180,6 +370,7 @@ class ReceiptOut(ORMModel):
 # ---------- Facturas de fornecedor ----------
 class InvoiceLineIn(BaseModel):
     item_id: str
+    order_line_id: str | None = None  # obrigatório só se o artigo se repetir na encomenda
     description: str | None = Field(default=None, max_length=200)
     quantity: Qty
     unit_price: Price

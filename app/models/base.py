@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import DateTime, ForeignKey, MetaData, Numeric, String
+from sqlalchemy import DateTime, ForeignKey, Integer, MetaData, Numeric, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, declared_attr, mapped_column
 from sqlalchemy.types import TypeDecorator
 
@@ -68,6 +68,21 @@ class TimestampMixin:
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
     updated_by: Mapped[str | None] = mapped_column(String(36))
+
+
+class VersionMixin:
+    """Concorrência optimista (§13.3): cada UPDATE confirma que a versão lida ainda é a actual.
+
+    Se outro pedido alterou o registo entretanto, o SQLAlchemy levanta StaleDataError, nada é gravado e a
+    API responde 409 `concurrency.conflict`. Usar em saldos e em documentos cujo estado tem efeitos.
+    Um `update()` em massa não passa por esta verificação.
+    """
+
+    lock_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+
+    @declared_attr.directive
+    def __mapper_args__(cls) -> dict:
+        return {"version_id_col": cls.__table__.c.lock_version}
 
 
 class TenantMixin:

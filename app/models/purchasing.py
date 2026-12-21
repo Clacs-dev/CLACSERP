@@ -2,7 +2,7 @@
 
 MVP do ciclo de aquisição: fornecedores, requisições internas, encomendas a fornecedor,
 recepções de mercadoria (entram no stock) e facturas de fornecedor (geram evento para Contas Correntes).
-Cotações/RFQ, devoluções e avaliação de fornecedores ficam para a Fase 3b.
+Fase 3b: pedidos de cotação com comparação ponderada e devoluções. Falta a avaliação de fornecedores.
 """
 
 from datetime import date, datetime
@@ -11,7 +11,7 @@ from decimal import Decimal
 from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin
+from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin, VersionMixin
 
 ZERO = Decimal(0)
 
@@ -36,7 +36,7 @@ class Supplier(IdMixin, TimestampMixin, CompanyMixin, Base):
 # ---------------------------------------------------------------------------
 # Requisição interna
 # ---------------------------------------------------------------------------
-class Requisition(IdMixin, TimestampMixin, CompanyMixin, Base):
+class Requisition(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     __tablename__ = "purchase_requisitions"
 
     number: Mapped[int | None] = mapped_column(Integer)
@@ -73,9 +73,131 @@ class RequisitionLine(IdMixin, Base):
 
 
 # ---------------------------------------------------------------------------
+# Pedido de cotação e propostas dos fornecedores (§7.3)
+# ---------------------------------------------------------------------------
+class QuotationRequest(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
+    __tablename__ = "purchase_rfqs"
+
+    number: Mapped[int | None] = mapped_column(Integer)
+    doc_number: Mapped[str | None] = mapped_column(String(40))
+    # draft → sent → responding → received → in_analysis → selected → closed (+ cancelled)
+    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False)
+    requisition_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("purchase_requisitions.id"), index=True)
+    request_date: Mapped[date] = mapped_column(Date, nullable=False)
+    deadline: Mapped[date] = mapped_column(Date, nullable=False)
+    delivery_location: Mapped[str | None] = mapped_column(String(300))
+    terms: Mapped[str | None] = mapped_column(String(1000))
+    # pesos da comparação ponderada, em %; somam 100
+    weight_price: Mapped[Decimal] = mapped_column(DecimalType(7, 4), nullable=False)
+    weight_delivery: Mapped[Decimal] = mapped_column(DecimalType(7, 4), nullable=False)
+    weight_warranty: Mapped[Decimal] = mapped_column(DecimalType(7, 4), nullable=False)
+    weight_quality: Mapped[Decimal] = mapped_column(DecimalType(7, 4), nullable=False)
+    weight_compliance: Mapped[Decimal] = mapped_column(DecimalType(7, 4), nullable=False)
+    weight_history: Mapped[Decimal] = mapped_column(DecimalType(7, 4), nullable=False)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    selected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    selected_by: Mapped[str | None] = mapped_column(String(36))
+    selection_reason: Mapped[str | None] = mapped_column(String(300))
+    reason: Mapped[str | None] = mapped_column(String(300))
+
+    lines: Mapped[list["QuotationRequestLine"]] = relationship(
+        back_populates="request", cascade="all, delete-orphan", lazy="selectin",
+        order_by="QuotationRequestLine.line_no",
+    )
+    suppliers: Mapped[list["QuotationSupplier"]] = relationship(
+        back_populates="request", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class QuotationRequestLine(IdMixin, Base):
+    __tablename__ = "purchase_rfq_lines"
+
+    request_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("purchase_rfqs.id", ondelete="CASCADE"), index=True)
+    line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    item_id: Mapped[str] = mapped_column(String(36), ForeignKey("items.id"), nullable=False, index=True)
+    item_code: Mapped[str] = mapped_column(String(50), nullable=False)
+    description: Mapped[str] = mapped_column(String(200), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(DecimalType(18, 4), nullable=False)
+    specification: Mapped[str | None] = mapped_column(String(500))
+
+    request: Mapped[QuotationRequest] = relationship(back_populates="lines")
+
+
+class QuotationSupplier(IdMixin, Base):
+    """Fornecedor convidado a responder a um pedido de cotação."""
+
+    __tablename__ = "purchase_rfq_suppliers"
+    __table_args__ = (UniqueConstraint("request_id", "supplier_id", name="uq_rfq_suppliers_request_supplier"),)
+
+    request_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("purchase_rfqs.id", ondelete="CASCADE"), index=True)
+    supplier_id: Mapped[str] = mapped_column(String(36), ForeignKey("suppliers.id"), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="invited", nullable=False)  # invited|responded|declined
+
+    request: Mapped[QuotationRequest] = relationship(back_populates="suppliers")
+
+
+class Quotation(IdMixin, TimestampMixin, CompanyMixin, Base):
+    """Proposta de um fornecedor convidado (uma por fornecedor e pedido; revê-se até à selecção)."""
+
+    __tablename__ = "purchase_quotations"
+    __table_args__ = (UniqueConstraint("request_id", "supplier_id", name="uq_quotations_request_supplier"),)
+
+    request_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("purchase_rfqs.id"), nullable=False, index=True)
+    supplier_id: Mapped[str] = mapped_column(String(36), ForeignKey("suppliers.id"), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="received", nullable=False)  # received|selected|rejected
+    supplier_reference: Mapped[str | None] = mapped_column(String(60))
+    received_date: Mapped[date] = mapped_column(Date, nullable=False)
+    valid_until: Mapped[date | None] = mapped_column(Date)
+    delivery_days: Mapped[int] = mapped_column(Integer, nullable=False)
+    warranty_months: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    payment_terms_days: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), default="AOA", nullable=False)
+    exchange_rate: Mapped[Decimal] = mapped_column(DecimalType(18, 6), default=Decimal(1), nullable=False)
+    gross_total: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
+    discount_total: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
+    tax_base: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
+    tax_total: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
+    total: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
+    # pontuações 0-100 dadas pelo comprador (critérios que não saem dos números da proposta)
+    quality_score: Mapped[Decimal | None] = mapped_column(DecimalType(7, 4))
+    compliance_score: Mapped[Decimal | None] = mapped_column(DecimalType(7, 4))
+    history_score: Mapped[Decimal | None] = mapped_column(DecimalType(7, 4))
+    notes: Mapped[str | None] = mapped_column(String(1000))
+
+    lines: Mapped[list["QuotationLine"]] = relationship(
+        back_populates="quotation", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class QuotationLine(IdMixin, Base):
+    __tablename__ = "purchase_quotation_lines"
+    __table_args__ = (UniqueConstraint("quotation_id", "request_line_id", name="uq_quotation_lines_quotation_line"),)
+
+    quotation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("purchase_quotations.id", ondelete="CASCADE"), index=True)
+    request_line_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("purchase_rfq_lines.id"), nullable=False)
+    item_id: Mapped[str] = mapped_column(String(36), ForeignKey("items.id"), nullable=False, index=True)
+    item_code: Mapped[str] = mapped_column(String(50), nullable=False)
+    description: Mapped[str] = mapped_column(String(200), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(DecimalType(18, 4), nullable=False)
+    unit_price: Mapped[Decimal] = mapped_column(DecimalType(18, 4), nullable=False)
+    discount_pct: Mapped[Decimal] = mapped_column(DecimalType(7, 4), default=ZERO, nullable=False)
+    tax_code_id: Mapped[str] = mapped_column(String(36), ForeignKey("tax_codes.id"), nullable=False)
+    tax_rate: Mapped[Decimal] = mapped_column(DecimalType(7, 4), default=ZERO, nullable=False)
+    base_amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
+    tax_amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
+
+    quotation: Mapped[Quotation] = relationship(back_populates="lines")
+
+
+# ---------------------------------------------------------------------------
 # Encomenda a fornecedor
 # ---------------------------------------------------------------------------
-class PurchaseOrder(IdMixin, TimestampMixin, CompanyMixin, Base):
+class PurchaseOrder(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     __tablename__ = "purchase_orders"
 
     number: Mapped[int | None] = mapped_column(Integer)
@@ -86,6 +208,7 @@ class PurchaseOrder(IdMixin, TimestampMixin, CompanyMixin, Base):
     supplier_nif: Mapped[str | None] = mapped_column(String(30))
     warehouse_id: Mapped[str] = mapped_column(String(36), ForeignKey("inventory_warehouses.id"), nullable=False)
     requisition_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("purchase_requisitions.id"))
+    quotation_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("purchase_quotations.id"))
     order_date: Mapped[date] = mapped_column(Date, nullable=False)
     expected_date: Mapped[date | None] = mapped_column(Date)
     currency: Mapped[str] = mapped_column(String(3), default="AOA", nullable=False)
@@ -105,7 +228,7 @@ class PurchaseOrder(IdMixin, TimestampMixin, CompanyMixin, Base):
     )
 
 
-class PurchaseOrderLine(IdMixin, Base):
+class PurchaseOrderLine(IdMixin, VersionMixin, Base):
     __tablename__ = "purchase_order_lines"
 
     order_id: Mapped[str] = mapped_column(String(36), ForeignKey("purchase_orders.id", ondelete="CASCADE"), index=True)
@@ -128,7 +251,7 @@ class PurchaseOrderLine(IdMixin, Base):
 # ---------------------------------------------------------------------------
 # Recepção de mercadoria
 # ---------------------------------------------------------------------------
-class GoodsReceipt(IdMixin, TimestampMixin, CompanyMixin, Base):
+class GoodsReceipt(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     __tablename__ = "goods_receipts"
 
     number: Mapped[int | None] = mapped_column(Integer)
@@ -162,7 +285,7 @@ class GoodsReceiptLine(IdMixin, Base):
 # ---------------------------------------------------------------------------
 # Factura de fornecedor
 # ---------------------------------------------------------------------------
-class PurchaseInvoice(IdMixin, TimestampMixin, CompanyMixin, Base):
+class PurchaseInvoice(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     __tablename__ = "purchase_invoices"
     __table_args__ = (
         UniqueConstraint("company_id", "supplier_id", "supplier_invoice_number", name="uq_purchase_invoices_supplier_number"),
@@ -211,7 +334,7 @@ class PurchaseInvoiceLine(IdMixin, Base):
     invoice: Mapped[PurchaseInvoice] = relationship(back_populates="lines")
 
 
-class PurchaseReturn(IdMixin, TimestampMixin, CompanyMixin, Base):
+class PurchaseReturn(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     """Devolução de mercadoria a fornecedor (§7, Fase 3b). draft → confirmed (sai do stock e
     gera nota de devolução/crédito ao fornecedor nas Contas Correntes) / cancelled."""
 

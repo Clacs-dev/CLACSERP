@@ -559,6 +559,9 @@ def record_counts(db: Session, ctx: CompanyContext, count: PhysicalCount, entrie
             raise AppError("inventory.bad_quantity", "A quantidade contada não pode ser negativa.", 422, "counted_qty")
         line.counted_qty = e.counted_qty
         line.difference = e.counted_qty - line.system_qty
+        line.counted_by = ctx.user.id
+    # altera sempre a versão da contagem: uma aprovação em curso não pode usar quantidades antigas
+    count.updated_at, count.updated_by = utcnow(), ctx.user.id
     _log(db, ctx, "update", "physical_count", count.id, {"recorded": len(entries)})
     return count
 
@@ -569,6 +572,9 @@ def approve_count(db: Session, ctx: CompanyContext, count: PhysicalCount) -> Phy
     if count.status != "draft":
         raise AppError("inventory.count_state", "Só se aprova uma contagem aberta.", 409)
     diffs = [l for l in count.lines if l.counted_qty is not None and l.difference != 0]
+    # §12.2: quem registou quantidades com diferença não aprova o acerto (registos antigos: quem abriu a contagem)
+    if any((l.counted_by or count.created_by) == ctx.user.id for l in diffs):
+        raise AppError("inventory.segregation", "Quem regista a contagem não pode aprovar o acerto.", 409)
     if diffs:
         mov = StockMovement(
             tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, movement_type="adjustment", status="confirmed",

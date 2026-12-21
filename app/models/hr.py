@@ -12,7 +12,7 @@ from decimal import Decimal
 from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin
+from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin, VersionMixin
 
 ZERO = Decimal(0)
 
@@ -67,7 +67,7 @@ class EmployeeComponent(IdMixin, Base):
     employee: Mapped[Employee] = relationship(back_populates="components")
 
 
-class PayrollRun(IdMixin, TimestampMixin, CompanyMixin, Base):
+class PayrollRun(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     """Processamento salarial de um mês. draft → approved → closed; cancelável enquanto não fechado."""
 
     __tablename__ = "hr_payroll_runs"

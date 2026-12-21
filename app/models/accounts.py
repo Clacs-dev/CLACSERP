@@ -11,12 +11,12 @@ from decimal import Decimal
 from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin
+from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin, VersionMixin
 
 ZERO = Decimal(0)
 
 
-class OpenItem(IdMixin, TimestampMixin, CompanyMixin, Base):
+class OpenItem(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     """Documento em aberto de um parceiro. `kind`: receivable (cliente) ou payable (fornecedor).
     `original_amount` com sinal (factura +, nota de crédito −). Saldo = original − liquidado."""
 
@@ -38,7 +38,7 @@ class OpenItem(IdMixin, TimestampMixin, CompanyMixin, Base):
     status: Mapped[str] = mapped_column(String(20), default="open", nullable=False)  # open | partially_settled | settled
 
 
-class Settlement(IdMixin, TimestampMixin, CompanyMixin, Base):
+class Settlement(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     """Recebimento (de cliente) ou pagamento (a fornecedor). O remanescente não alocado é adiantamento."""
 
     __tablename__ = "settlements"

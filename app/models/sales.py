@@ -6,12 +6,12 @@ from decimal import Decimal
 from sqlalchemy import Date, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin
+from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin, VersionMixin
 
 ZERO = Decimal(0)
 
 
-class SalesDocument(IdMixin, TimestampMixin, CompanyMixin, Base):
+class SalesDocument(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     __tablename__ = "sales_documents"
     __table_args__ = (
         UniqueConstraint("series_id", "number"),
@@ -83,7 +83,7 @@ class SalesDocument(IdMixin, TimestampMixin, CompanyMixin, Base):
     )
 
 
-class SalesDocumentLine(IdMixin, Base):
+class SalesDocumentLine(IdMixin, VersionMixin, Base):
     __tablename__ = "sales_document_lines"
     __table_args__ = (UniqueConstraint("document_id", "line_no"),)
 
@@ -124,7 +124,7 @@ class SalesDocumentLine(IdMixin, Base):
     qty_credited: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
 
 
-class CustomerReturn(IdMixin, TimestampMixin, CompanyMixin, Base):
+class CustomerReturn(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     """Devolução de cliente (§4.4): Solicitada→Aprovada→Recebida→Inspeccionada→Creditada.
     O stock entra na inspecção (só as quantidades aceites); o crédito gera a nota de crédito."""
 

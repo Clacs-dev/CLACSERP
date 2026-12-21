@@ -11,7 +11,7 @@ from decimal import Decimal
 from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin
+from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin, VersionMixin
 
 ZERO = Decimal(0)
 
@@ -70,7 +70,7 @@ class AccountingPeriod(IdMixin, TimestampMixin, CompanyMixin, Base):
     closed_by: Mapped[str | None] = mapped_column(String(36))
 
 
-class JournalEntry(IdMixin, TimestampMixin, CompanyMixin, Base):
+class JournalEntry(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     """Lançamento contabilístico. Débitos = créditos. Só os lançamentos `posted` entram no razão/balancete."""
 
     __tablename__ = "journal_entries"

@@ -1,7 +1,7 @@
 """Regras de negócio de Compras (doc. mestre §7, Fase 3).
 
 Ciclo: requisição → encomenda → recepção (entra no stock) → factura do fornecedor (gera evento para
-Contas Correntes). Cotações/RFQ, devoluções e avaliação de fornecedores ficam para a Fase 3b.
+Contas Correntes). Os pedidos de cotação estão em `quotations.py`; falta a avaliação de fornecedores.
 """
 
 from decimal import ROUND_HALF_UP, Decimal
@@ -343,13 +343,40 @@ def _fill_invoice_lines(db, ctx, invoice, order, lines) -> None:
         if ln.quantity <= 0:
             raise AppError("purchasing.bad_quantity", f"{item.code}: quantidade inválida.", 422, f"lines.{i}.quantity")
         tax = get_in_company(db, TaxCode, ln.tax_code_id or item.tax_code_id, ctx.company.id, "Imposto", f"lines.{i}.tax_code_id")
+        source = _invoiced_order_line(order, ln.order_line_id, item, f"lines.{i}.order_line_id") if order else None
         line = PurchaseInvoiceLine(
-            order_line_id=getattr(ln, "order_line_id", None), item_id=item.id, item_code=item.code,
+            order_line_id=source.id if source else None, item_id=item.id, item_code=item.code,
             description=getattr(ln, "description", None) or item.description, quantity=ln.quantity,
             unit_price=ln.unit_price, discount_pct=ln.discount_pct or ZERO, tax_code_id=tax.id,
         )
         _compute_line(line, tax.rate)
         invoice.lines.append(line)
+    if order is not None:
+        _check_invoice_pending(invoice, order)
+
+
+def _invoiced_order_line(order: PurchaseOrder, order_line_id: str | None, item: Item, field: str) -> PurchaseOrderLine | None:
+    """Linha da encomenda a que a factura se refere: a indicada ou, se só houver uma, a do mesmo artigo.
+    Artigos fora da encomenda (p. ex. portes) ficam sem ligação."""
+    same_item = [l for l in order.lines if l.item_id == item.id]
+    if order_line_id:
+        match = next((l for l in same_item if l.id == order_line_id), None)
+        if match is None:
+            raise AppError("purchasing.bad_line", "Linha da encomenda não encontrada para este artigo.", 422, field)
+        return match
+    if len(same_item) > 1:
+        raise AppError("purchasing.ambiguous_line",
+                       f"{item.code} aparece em várias linhas da encomenda: indique order_line_id.", 422, field)
+    return same_item[0] if same_item else None
+
+
+def _check_invoice_pending(invoice: PurchaseInvoice, order: PurchaseOrder) -> None:
+    for src in order.lines:
+        qty = sum((l.quantity for l in invoice.lines if l.order_line_id == src.id), ZERO)
+        pending = src.quantity - src.qty_invoiced
+        if qty > pending:
+            raise AppError("purchasing.over_invoice",
+                           f"{src.item_code}: a facturar {qty} excede o pendente {pending}.", 409, "lines")
 
 
 class _LineProxy:
@@ -369,13 +396,16 @@ def validate_invoice(db: Session, ctx: CompanyContext, invoice: PurchaseInvoice)
         return invoice
     if invoice.status != "draft":
         raise AppError("purchasing.invoice_state", "Só se valida uma factura em rascunho.", 409)
+    # a mesma leitura da encomenda serve para verificar e actualizar: reler abriria uma corrida entre facturas
+    order = db.get(PurchaseOrder, invoice.order_id) if invoice.order_id else None
+    if order is not None:  # outra factura pode ter sido validada entretanto
+        _check_invoice_pending(invoice, order)
     allocated = allocate_number(db, _series(db, ctx, "VFT", invoice.invoice_date.year), ctx.company.id)
     invoice.number, invoice.doc_number = allocated.number, allocated.formatted
     invoice.due_date = invoice.due_date or _add_days(invoice.invoice_date, _supplier_terms(db, invoice.supplier_id))
     invoice.status, invoice.validated_at, invoice.validated_by = "validated", utcnow(), ctx.user.id
     # actualiza o facturado na encomenda
-    if invoice.order_id:
-        order = db.get(PurchaseOrder, invoice.order_id)
+    if order is not None:
         by_id = {l.id: l for l in order.lines}
         for ln in invoice.lines:
             if ln.order_line_id and ln.order_line_id in by_id:

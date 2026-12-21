@@ -4,7 +4,16 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import CompanyContext, require_permission
-from app.models import GoodsReceipt, PurchaseInvoice, PurchaseOrder, PurchaseReturn, Requisition, Supplier
+from app.models import (
+    GoodsReceipt,
+    PurchaseInvoice,
+    PurchaseOrder,
+    PurchaseReturn,
+    Quotation,
+    QuotationRequest,
+    Requisition,
+    Supplier,
+)
 from app.schemas.common import Page
 from app.schemas.purchasing import (
     DecisionIn,
@@ -12,6 +21,16 @@ from app.schemas.purchasing import (
     InvoiceOut,
     OrderIn,
     OrderOut,
+    QuotationComparisonOut,
+    QuotationDeclineIn,
+    QuotationIn,
+    QuotationInviteIn,
+    QuotationOrderIn,
+    QuotationOut,
+    QuotationRequestIn,
+    QuotationRequestOut,
+    QuotationScoresIn,
+    QuotationUpdate,
     ReasonIn,
     ReceiptIn,
     ReceiptOut,
@@ -23,6 +42,7 @@ from app.schemas.purchasing import (
     SupplierOut,
 )
 from app.services import purchasing as svc
+from app.services import quotations as quo
 from app.services.lookup import get_in_company
 
 router = APIRouter(prefix="/purchasing", tags=["Compras"])
@@ -30,6 +50,7 @@ router = APIRouter(prefix="/purchasing", tags=["Compras"])
 READ = require_permission("purchasing.read")
 SUP = require_permission("purchasing.suppliers.write")
 REQW = require_permission("purchasing.requisitions.write")
+QUO = require_permission("purchasing.quotations.write")
 ORD = require_permission("purchasing.orders.write")
 RCP = require_permission("purchasing.receipts.write")
 INV = require_permission("purchasing.invoices.write")
@@ -122,6 +143,112 @@ def submit_requisition(rid: str, ctx: CompanyContext = Depends(REQW), db: Sessio
 @router.post("/requisitions/{rid}/decision", response_model=RequisitionOut, summary="Aprovar ou rejeitar requisição")
 def decide_requisition(rid: str, data: DecisionIn, ctx: CompanyContext = Depends(REQW), db: Session = Depends(get_db)):
     return _commit(db, svc.decide_requisition(db, ctx, _req(db, ctx, rid), data.decision == "approved", data.reason))
+
+
+# ---------------------------------------------------------------------------
+# Pedidos de cotação e propostas
+# ---------------------------------------------------------------------------
+def _rfq(db, ctx, qid) -> QuotationRequest:
+    return get_in_company(db, QuotationRequest, qid, ctx.company.id, "Pedido de cotação")
+
+
+def _quotation(db, ctx, qid) -> Quotation:
+    return get_in_company(db, Quotation, qid, ctx.company.id, "Proposta")
+
+
+@router.get("/quotation-requests", response_model=Page[QuotationRequestOut], summary="Listar pedidos de cotação")
+def list_quotation_requests(
+    requisition_id: str | None = None,
+    status_: str | None = Query(None, alias="status"),
+    page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
+    ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
+):
+    query = select(QuotationRequest).where(QuotationRequest.company_id == ctx.company.id)
+    if requisition_id:
+        query = query.where(QuotationRequest.requisition_id == requisition_id)
+    if status_:
+        query = query.where(QuotationRequest.status == status_)
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = db.scalars(query.order_by(QuotationRequest.created_at.desc()).offset((page - 1) * size).limit(size)).all()
+    return Page(items=rows, total=total, page=page, size=size)
+
+
+@router.post("/quotation-requests", response_model=QuotationRequestOut, status_code=status.HTTP_201_CREATED,
+             summary="Criar pedido de cotação (linhas vazias = as da requisição)")
+def create_quotation_request(data: QuotationRequestIn, ctx: CompanyContext = Depends(QUO), db: Session = Depends(get_db)):
+    return _commit(db, quo.create_request(db, ctx, data))
+
+
+@router.get("/quotation-requests/{qid}", response_model=QuotationRequestOut, summary="Consultar pedido de cotação")
+def get_quotation_request(qid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return _rfq(db, ctx, qid)
+
+
+@router.post("/quotation-requests/{qid}/send", response_model=QuotationRequestOut,
+             summary="Numerar o pedido e abri-lo a propostas (idempotente)")
+def send_quotation_request(qid: str, ctx: CompanyContext = Depends(QUO), db: Session = Depends(get_db)):
+    return _commit(db, quo.send_request(db, ctx, _rfq(db, ctx, qid)))
+
+
+@router.post("/quotation-requests/{qid}/suppliers", response_model=QuotationRequestOut, summary="Convidar mais um fornecedor")
+def invite_quotation_supplier(qid: str, data: QuotationInviteIn, ctx: CompanyContext = Depends(QUO), db: Session = Depends(get_db)):
+    return _commit(db, quo.invite_supplier(db, ctx, _rfq(db, ctx, qid), data.supplier_id))
+
+
+@router.post("/quotation-requests/{qid}/decline", response_model=QuotationRequestOut,
+             summary="Registar que um fornecedor não vai apresentar proposta")
+def decline_quotation(qid: str, data: QuotationDeclineIn, ctx: CompanyContext = Depends(QUO), db: Session = Depends(get_db)):
+    return _commit(db, quo.decline(db, ctx, _rfq(db, ctx, qid), data.supplier_id, data.reason))
+
+
+@router.get("/quotation-requests/{qid}/quotations", response_model=list[QuotationOut], summary="Listar propostas recebidas")
+def list_quotations(qid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return quo.quotations_of(db, _rfq(db, ctx, qid))
+
+
+@router.post("/quotation-requests/{qid}/quotations", response_model=QuotationOut, status_code=status.HTTP_201_CREATED,
+             summary="Registar a proposta de um fornecedor convidado")
+def create_quotation(qid: str, data: QuotationIn, ctx: CompanyContext = Depends(QUO), db: Session = Depends(get_db)):
+    return _commit(db, quo.create_quotation(db, ctx, _rfq(db, ctx, qid), data))
+
+
+@router.get("/quotation-requests/{qid}/comparison", response_model=QuotationComparisonOut,
+            summary="Comparação ponderada das propostas, com recomendação")
+def compare_quotations(qid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return quo.compare(db, _rfq(db, ctx, qid))
+
+
+@router.post("/quotation-requests/{qid}/order", response_model=OrderOut, status_code=status.HTTP_201_CREATED,
+             summary="Criar a encomenda a partir da proposta seleccionada")
+def order_from_quotation(qid: str, data: QuotationOrderIn, ctx: CompanyContext = Depends(ORD), db: Session = Depends(get_db)):
+    return _commit(db, quo.create_order(db, ctx, _rfq(db, ctx, qid), data))
+
+
+@router.post("/quotation-requests/{qid}/close", response_model=QuotationRequestOut, summary="Encerrar o pedido sem adjudicar")
+def close_quotation_request(qid: str, data: ReasonIn, ctx: CompanyContext = Depends(QUO), db: Session = Depends(get_db)):
+    return _commit(db, quo.close_request(db, ctx, _rfq(db, ctx, qid), data.reason, cancel=False))
+
+
+@router.post("/quotation-requests/{qid}/cancel", response_model=QuotationRequestOut, summary="Anular o pedido de cotação")
+def cancel_quotation_request(qid: str, data: ReasonIn, ctx: CompanyContext = Depends(QUO), db: Session = Depends(get_db)):
+    return _commit(db, quo.close_request(db, ctx, _rfq(db, ctx, qid), data.reason, cancel=True))
+
+
+@router.put("/quotations/{qid}", response_model=QuotationOut, summary="Rever uma proposta (até à selecção)")
+def update_quotation(qid: str, data: QuotationUpdate, ctx: CompanyContext = Depends(QUO), db: Session = Depends(get_db)):
+    return _commit(db, quo.update_quotation(db, ctx, _quotation(db, ctx, qid), data))
+
+
+@router.post("/quotations/{qid}/scores", response_model=QuotationOut,
+             summary="Pontuar qualidade, conformidade e histórico (0-100)")
+def score_quotation(qid: str, data: QuotationScoresIn, ctx: CompanyContext = Depends(QUO), db: Session = Depends(get_db)):
+    return _commit(db, quo.score_quotation(db, ctx, _quotation(db, ctx, qid), data))
+
+
+@router.post("/quotations/{qid}/select", response_model=QuotationOut,
+             summary="Seleccionar a proposta (justificação obrigatória se não for a recomendada)")
+def select_quotation(qid: str, data: ReasonIn, ctx: CompanyContext = Depends(QUO), db: Session = Depends(get_db)):
+    return _commit(db, quo.select_quotation(db, ctx, _quotation(db, ctx, qid), data.reason))
 
 
 # ---------------------------------------------------------------------------

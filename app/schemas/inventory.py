@@ -150,6 +150,7 @@ class CountLineOut(ORMModel):
     item_id: str
     system_qty: Decimal
     counted_qty: Decimal | None
+    counted_by: str | None
     difference: Decimal
 
 

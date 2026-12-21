@@ -338,7 +338,7 @@ def record_counts(cid: str, data: CountRecordIn, ctx: CompanyContext = Depends(C
 
 
 @router.post("/counts/{cid}/approve", response_model=CountOut,
-             summary="Aprovar: gera o movimento de acerto e actualiza o stock")
+             summary="Aprovar (por quem não contou): gera o movimento de acerto e actualiza o stock")
 def approve_count(cid: str, ctx: CompanyContext = Depends(COUNT_WRITE), db: Session = Depends(get_db)):
     count = svc.approve_count(db, ctx, _count(db, ctx, cid))
     db.commit()
