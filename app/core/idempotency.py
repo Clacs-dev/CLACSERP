@@ -2,16 +2,18 @@
 
 Um POST com o cabeçalho `Idempotency-Key` é executado uma só vez: a resposta é guardada e, se o mesmo
 pedido se repetir com a mesma chave, devolve-se a resposta guardada (com `X-Idempotent-Replay: true`),
-sem reexecutar a operação. A chave é isolada por empresa (cabeçalho `X-Company-Id`). Aplica-se apenas a
-respostas JSON com sucesso (status < 400).
+sem reexecutar a operação. A chave é isolada por utilizador e empresa: ninguém recebe a resposta
+de outra pessoa. Sem sessão válida, o cabeçalho é ignorado. Aplica-se apenas a respostas JSON com sucesso.
 
 A chave é reservada antes de executar: um segundo pedido que chegue enquanto o primeiro corre (duplo
 clique) recebe 409 `idempotency.in_progress` em vez de repetir a operação.
 """
 
+import hashlib
 import json
 from datetime import timedelta, timezone
 
+import jwt
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from starlette.requests import Request
@@ -19,6 +21,7 @@ from starlette.responses import JSONResponse, Response
 
 from app.core.database import SessionLocal, get_db
 from app.core.errors import error_response
+from app.core.security import decode_access_token
 from app.models import IdempotencyKey
 from app.models.base import utcnow
 
@@ -76,12 +79,25 @@ def _finish(request: Request, key_id: str, status_code: int | None = None, body:
         _close(db, gen)
 
 
+def _user_id(request: Request) -> str | None:
+    """Utilizador do token de acesso. O id, e não o token, para a repetição valer depois de o renovar."""
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    try:
+        claims = decode_access_token(token.strip())
+    except jwt.PyJWTError:
+        return None
+    return claims.get("sub") if claims.get("typ") == "access" else None
+
+
 async def idempotency_middleware(request: Request, call_next):
     key = request.headers.get("Idempotency-Key")
-    if request.method != "POST" or not key:
+    user_id = _user_id(request) if request.method == "POST" and key else None
+    if user_id is None:
         return await call_next(request)
     company = request.headers.get("X-Company-Id") or "-"
-    full_key = f"{company}:{key}"[:200]
+    full_key = hashlib.sha256(f"{company}\n{user_id}\n{key}".encode()).hexdigest()
 
     db, gen = _open_session(request)
     try:
@@ -92,6 +108,8 @@ async def idempotency_middleware(request: Request, call_next):
         if rec is None or rec.status_code == IN_PROGRESS:
             return error_response(409, "idempotency.in_progress",
                                   "Um pedido com esta chave ainda está a ser processado. Aguarde e tente novamente.")
+        if rec.path != str(request.url.path)[:300]:
+            return error_response(422, "idempotency.key_reused", "Esta chave já foi usada noutra operação.")
         resp = JSONResponse(status_code=rec.status_code, content=json.loads(rec.response_body) if rec.response_body else None)
         resp.headers["X-Idempotent-Replay"] = "true"
         return resp

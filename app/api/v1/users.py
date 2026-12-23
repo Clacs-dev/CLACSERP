@@ -91,16 +91,16 @@ def invite_user(data: UserInvite, admin: User = Depends(require_tenant_admin), d
     settings = get_settings()
     token = create_action_token(user.id, "invite", settings.invite_token_expire_hours)
     link = f"{settings.app_base_url}/accept-invite?token={token}"
-    sent = email_svc.send_email(
-        email, "Convite para o CLACS ERP",
-        f"Olá {user.full_name},\n\nFoi convidado(a) para o CLACS ERP. Defina a sua senha aqui:\n{link}\n\n"
-        f"O link expira em {settings.invite_token_expire_hours // 24} dias.",
-    )
     audit.record(
         db, action="invite", entity="user", entity_id=user.id, tenant_id=admin.tenant_id, user_id=admin.id,
         changes={"email": email, "assignments": len(data.assignments)},
     )
     db.commit()
+    sent = email_svc.send_email(
+        email, "Convite para o CLACS ERP",
+        f"Olá {user.full_name},\n\nFoi convidado(a) para o CLACS ERP. Defina a sua senha aqui:\n{link}\n\n"
+        f"O link expira em {settings.invite_token_expire_hours // 24} dias.",
+    )
     return InviteOut(
         user=_detail(db, user), email_sent=sent,
         invite_token=None if (sent or settings.is_production) else token,

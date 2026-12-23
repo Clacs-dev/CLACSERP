@@ -8,9 +8,32 @@ import logging
 import smtplib
 from email.message import EmailMessage
 
+from sqlalchemy import event
+from sqlalchemy.orm import Session
+
 from app.core.config import get_settings
 
 logger = logging.getLogger("clacs.email")
+
+
+def send_after_commit(db: Session, to: str, subject: str, body: str,
+                      attachments: list[tuple[str, bytes, str]] | None = None) -> None:
+    """Envia só quando a transacção ficar gravada; se for desfeita, o email não sai."""
+    db.info.setdefault("emails", []).append((to, subject, body, attachments))
+
+
+@event.listens_for(Session, "after_commit")
+def _send_pending(db: Session) -> None:
+    for args in db.info.pop("emails", []):
+        try:
+            send_email(*args)
+        except Exception:  # noqa: BLE001 — já está gravado: o email não pode transformar o sucesso em erro
+            logger.exception("Falha ao preparar email para %s.", args[0])
+
+
+@event.listens_for(Session, "after_rollback")
+def _drop_pending(db: Session) -> None:
+    db.info.pop("emails", None)
 
 
 def send_email(

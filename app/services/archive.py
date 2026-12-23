@@ -183,12 +183,12 @@ def create_share(db: Session, ctx: CompanyContext, archive: DocumentArchive, *, 
         db.add(rcpt)
         db.flush()
         if send:
-            _email_share(addr, archive, rcpt.token)
+            _email_share(db, addr, archive, rcpt.token)
             rcpt.sent_at = utcnow()
     # No modo público, se forem indicados emails, enviamos-lhes o link público (apenas aviso).
     if visibility == "public" and emails and send:
         for addr in dict.fromkeys(emails):
-            _email_share(addr, archive, share.token)
+            _email_share(db, addr, archive, share.token)
     return share
 
 
@@ -256,7 +256,7 @@ def request_access(db: Session, token: str, email: str) -> None:
     if rcpt is None:
         return
     archive = db.get(DocumentArchive, share.archive_id)
-    _email_share(addr, archive, rcpt.token)
+    _email_share(db, addr, archive, rcpt.token)
     rcpt.sent_at = utcnow()
 
 
@@ -289,18 +289,18 @@ def validation_payload(db: Session, archive: DocumentArchive) -> dict:
     }
 
 
-def _email_share(to: str, archive: DocumentArchive, token: str) -> None:
+def _email_share(db: Session, to: str, archive: DocumentArchive, token: str) -> None:
     link = public_link(token)
-    email_svc.send_email(
-        to,
+    email_svc.send_after_commit(
+        db, to,
         f"Documento {archive.doc_type} {archive.doc_number} — validação",
         f"Pode consultar e validar o documento {archive.doc_type} {archive.doc_number} em:\n{link}\n",
     )
 
 
-def email_receipt(to: str, company: Company, archive: DocumentArchive, pdf: bytes) -> bool:
-    return email_svc.send_email(
-        to,
+def email_receipt(db: Session, to: str, company: Company, archive: DocumentArchive, pdf: bytes) -> None:
+    email_svc.send_after_commit(
+        db, to,
         f"Recibo {archive.doc_number} — {company.legal_name}",
         f"Em anexo o recibo {archive.doc_number} no valor de {archive.total} {archive.currency}.\n",
         attachments=[(archive.filename, pdf, "application/pdf")],

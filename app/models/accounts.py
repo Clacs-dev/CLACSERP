@@ -33,6 +33,7 @@ class OpenItem(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     issue_date: Mapped[date] = mapped_column(Date, nullable=False)
     due_date: Mapped[date | None] = mapped_column(Date, index=True)
     currency: Mapped[str] = mapped_column(String(3), default="AOA", nullable=False)
+    exchange_rate: Mapped[Decimal | None] = mapped_column(DecimalType(18, 6))  # câmbio do documento de origem
     original_amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), nullable=False)
     settled_amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="open", nullable=False)  # open | partially_settled | settled
@@ -53,9 +54,10 @@ class Settlement(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     method: Mapped[str] = mapped_column(String(20), default="transfer", nullable=False)
     reference: Mapped[str | None] = mapped_column(String(60))
     currency: Mapped[str] = mapped_column(String(3), default="AOA", nullable=False)
+    exchange_rate: Mapped[Decimal | None] = mapped_column(DecimalType(18, 6))  # 1 unidade da moeda em moeda base
     amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), nullable=False)
     allocated_amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
-    status: Mapped[str] = mapped_column(String(20), default="confirmed", nullable=False)  # confirmed | pending_approval | reversed
+    status: Mapped[str] = mapped_column(String(20), default="confirmed", nullable=False)  # confirmed | pending_approval | rejected | reversed
     notes: Mapped[str | None] = mapped_column(String(300))
     treasury_account_id: Mapped[str | None] = mapped_column(String(36))  # conta onde o dinheiro entra/sai
     submitted_by: Mapped[str | None] = mapped_column(String(36))
@@ -65,6 +67,7 @@ class Settlement(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     reversed_by: Mapped[str | None] = mapped_column(String(36))
     reversal_date: Mapped[date | None] = mapped_column(Date)  # data com efeito no extracto e na contabilidade
     reversal_reason: Mapped[str | None] = mapped_column(String(300))
+    rejection_reason: Mapped[str | None] = mapped_column(String(300))
 
     allocations: Mapped[list["SettlementAllocation"]] = relationship(
         back_populates="settlement", cascade="all, delete-orphan", lazy="selectin"

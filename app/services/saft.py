@@ -422,6 +422,7 @@ def _purchase_invoice(parent: ET.Element, inv_doc, supplier_code: str, rate) -> 
 # Payments (recibos de clientes)
 # ---------------------------------------------------------------------------
 def _payment(parent: ET.Element, s: Settlement, customer_code: dict, open_items: dict) -> None:
+    rate = s.exchange_rate or 1  # valores do SAF-T em moeda base
     pay = _el(parent, "Payment")
     _el(pay, "PaymentRefNo", s.doc_number or f"RC/{s.number or 0}")
     _el(pay, "Period", str(s.settlement_date.month))
@@ -440,7 +441,7 @@ def _payment(parent: ET.Element, s: Settlement, customer_code: dict, open_items:
     _el(st, "SourcePayment", "P")
     pm = _el(pay, "PaymentMethod")
     _el(pm, "PaymentMechanism", PAYMENT_MECHANISM.get(s.method, "OU"))
-    _el(pm, "PaymentAmount", _two(_money(s.amount)))
+    _el(pm, "PaymentAmount", _two(_money(s.amount * rate)))
     _el(pm, "PaymentDate", s.settlement_date.isoformat())
     _el(pay, "SourceID", (s.submitted_by or "0")[:30])
     _el(pay, "SystemEntryDate", _dt(s.created_at))
@@ -452,11 +453,11 @@ def _payment(parent: ET.Element, s: Settlement, customer_code: dict, open_items:
         sd = _el(ln, "SourceDocumentID")
         _el(sd, "OriginatingON", (oi.source_doc_number if oi else None) or "Desconhecido")
         _el(sd, "InvoiceDate", (oi.issue_date if oi else s.settlement_date).isoformat())
-        _el(ln, "CreditAmount", _two(_money(al.amount)))
+        _el(ln, "CreditAmount", _two(_money(al.amount * rate)))
     tot = _el(pay, "DocumentTotals")
     _el(tot, "TaxPayable", "0.00")
-    _el(tot, "NetTotal", _two(_money(s.amount)))
-    _el(tot, "GrossTotal", _two(_money(s.amount)))
+    _el(tot, "NetTotal", _two(_money(s.amount * rate)))
+    _el(tot, "GrossTotal", _two(_money(s.amount * rate)))
 
 
 # ---------------------------------------------------------------------------
@@ -680,7 +681,7 @@ def build_saft(db: Session, company: Company, year: int, month: int | None = Non
         pm = _el(source, "Payments")
         _el(pm, "NumberOfEntries", str(len(receipts)))
         _el(pm, "TotalDebit", _two(ZERO))
-        _el(pm, "TotalCredit", _two(sum((_money(s.amount) for s in receipts if s.status != "reversed"), ZERO)))
+        _el(pm, "TotalCredit", _two(sum((_money(s.amount * (s.exchange_rate or 1)) for s in receipts if s.status != "reversed"), ZERO)))
         for s in receipts:
             _payment(pm, s, customer_code, open_items)
 

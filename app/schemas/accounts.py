@@ -39,7 +39,9 @@ class SettlementIn(BaseModel):
     settlement_date: date | None = None
     method: Literal["cash", "transfer", "tpa", "cheque", "other"] = "transfer"
     reference: str | None = Field(default=None, max_length=60)
-    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    currency: str | None = Field(default=None, min_length=3, max_length=3, description="Omitido: moeda base")
+    exchange_rate: Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=6)] | None = Field(
+        default=None, description="Câmbio do dia; omitido: a taxa registada para a data")
     notes: str | None = Field(default=None, max_length=300)
     allocations: list[AllocationIn] = []  # vazio = fica tudo por aplicar (adiantamento)
 
@@ -66,6 +68,7 @@ class SettlementOut(ORMModel):
     method: str
     reference: str | None
     currency: str
+    exchange_rate: Decimal | None
     amount: Decimal
     allocated_amount: Decimal
     unapplied: Decimal
@@ -74,6 +77,7 @@ class SettlementOut(ORMModel):
     reversal_date: date | None
     reversal_reason: str | None
     reversed_by: str | None
+    rejection_reason: str | None
 
 
 class PartyBalanceOut(BaseModel):

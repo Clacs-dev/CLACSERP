@@ -24,9 +24,10 @@ from app.models import (
     Journal,
     JournalEntry,
     JournalEntryLine,
+    Settlement,
 )
 from app.models.base import utcnow
-from app.services import audit
+from app.services import audit, exchange
 from app.services.lookup import get_in_company
 from app.services.series import allocate_number, ensure_series
 
@@ -150,10 +151,32 @@ def _cash_bank(m: AccountMapping, account_type: str | None) -> str | None:
     return m.bank_account_id or m.cash_account_id
 
 
+def _event_rate(db: Session, ctx: CompanyContext, event: DomainEvent, on: date) -> Decimal | None:
+    """Câmbio do documento para moeda base; None se não houver taxa (o evento fica por lançar)."""
+    p = event.payload or {}
+    currency, rate = p.get("currency"), p.get("exchange_rate")
+    if currency is None and event.aggregate == "settlement":  # eventos anteriores a levarem a moeda
+        settlement = db.get(Settlement, event.aggregate_id)
+        currency = settlement.currency if settlement else None
+    try:
+        return exchange.document_rate(db, ctx.company, currency, Decimal(rate) if rate else None, on)
+    except AppError:
+        return None
+
+
 def _auto_entry(db: Session, ctx: CompanyContext, event: DomainEvent, m: AccountMapping) -> JournalEntry | None:
     p = event.payload or {}
-    base, tax, total = money(p.get("tax_base", "0")), money(p.get("tax_total", "0")), money(p.get("total", "0"))
     on = _event_date(p)
+    rate = _event_rate(db, ctx, event, on)
+    if rate is None:
+        return None
+
+    def base_money(field: str) -> Decimal:
+        return money(Decimal(p.get(field) or "0") * rate)
+
+    base, tax, total = base_money("tax_base"), base_money("tax_total"), base_money("total")
+    if Decimal(p.get("tax_base") or "0") + Decimal(p.get("tax_total") or "0") == Decimal(p.get("total") or "0"):
+        total = base + tax  # converter cada parcela pode desviar um cêntimo da conversão do total
     ref = p.get("doc_number")
     if event.event_type == "PurchaseInvoiceValidated":
         journal_id = m.purchases_journal_id
@@ -167,34 +190,34 @@ def _auto_entry(db: Session, ctx: CompanyContext, event: DomainEvent, m: Account
                 (m.vat_recoverable_account_id, ZERO, tax)]
         desc = f"Devolução a fornecedor {ref}"
     elif event.event_type == "SalesCreditNoteIssued":
-        retention = money(p.get("retention_total", "0"))
+        retention = base_money("retention_total")
         journal_id = m.sales_journal_id
         legs = [(m.sales_account_id, base, ZERO), (m.vat_payable_account_id, tax, ZERO),
                 (m.customers_account_id, ZERO, total - retention),
                 (m.retention_receivable_account_id, ZERO, retention)]
         desc = f"Nota de crédito {ref}"
     elif event.event_type == "CustomerReceiptConfirmed":
-        amount = money(p.get("amount", "0"))
+        amount = base_money("amount")
         journal_id = m.treasury_journal_id or m.sales_journal_id
         legs = [(_cash_bank(m, p.get("account_type")), amount, ZERO), (m.customers_account_id, ZERO, amount)]
         desc = f"Recebimento {ref}"
     elif event.event_type == "SupplierPaymentExecuted":
-        amount = money(p.get("amount", "0"))
+        amount = base_money("amount")
         journal_id = m.treasury_journal_id or m.purchases_journal_id
         legs = [(m.suppliers_account_id, amount, ZERO), (_cash_bank(m, p.get("account_type")), ZERO, amount)]
         desc = f"Pagamento {ref}"
     elif event.event_type == "CustomerReceiptReversed":
-        amount = money(p.get("amount", "0"))
+        amount = base_money("amount")
         journal_id = m.treasury_journal_id or m.sales_journal_id
         legs = [(m.customers_account_id, amount, ZERO), (_cash_bank(m, p.get("account_type")), ZERO, amount)]
         desc = f"Estorno do recebimento {ref}"
     elif event.event_type == "SupplierPaymentReversed":
-        amount = money(p.get("amount", "0"))
+        amount = base_money("amount")
         journal_id = m.treasury_journal_id or m.purchases_journal_id
         legs = [(_cash_bank(m, p.get("account_type")), amount, ZERO), (m.suppliers_account_id, ZERO, amount)]
         desc = f"Estorno do pagamento {ref}"
     else:  # SalesInvoiceIssued
-        retention = money(p.get("retention_total", "0"))
+        retention = base_money("retention_total")
         journal_id = m.sales_journal_id
         legs = [(m.customers_account_id, total - retention, ZERO),
                 (m.retention_receivable_account_id, retention, ZERO),

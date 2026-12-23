@@ -318,7 +318,7 @@ def sales_summary(
                 row["qty"] += sign * line.quantity
                 row["base"] += sign * svc.money(line.base_amount * rate)
                 row["tax"] += sign * svc.money(line.tax_amount * rate)
-                row["cost"] += sign * svc.money(line.cost_amount * rate)
+                row["cost"] += sign * svc.money(line.cost_amount)  # o custo do stock já está em moeda base
             continue
         key = {
             "customer": doc.customer_id,
@@ -332,7 +332,7 @@ def sales_summary(
         row["docs"].add(doc.id)
         row["base"] += sign * svc.money(doc.tax_base * rate)
         row["tax"] += sign * svc.money(doc.tax_total * rate)
-        row["cost"] += sign * svc.money(sum((l.cost_amount for l in doc.lines), Decimal(0)) * rate)
+        row["cost"] += sign * svc.money(sum((l.cost_amount for l in doc.lines), Decimal(0)))
 
     labels = _labels(db, ctx, group_by, acc.keys())
     rows = [

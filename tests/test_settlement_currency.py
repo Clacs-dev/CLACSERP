@@ -48,7 +48,7 @@ def test_receipt_must_match_document_currency(api, base, org_a, session_factory)
     _code(api.post(f"/accounts/settlements/{advance['id']}/allocate", {"allocations": body["allocations"]}),
           422, "accounts.currency_mismatch")
 
-    ok = api.ok("post", "/accounts/receipts", {**body, "currency": "usd"}, 201)
+    ok = api.ok("post", "/accounts/receipts", {**body, "currency": "usd", "exchange_rate": "900"}, 201)
     assert ok["currency"] == "USD" and _settled(session_factory, item) == 100
 
 
@@ -58,7 +58,7 @@ def test_account_must_match_settlement_currency(api, base):  # noqa: F811
     body = {"party_id": base["customer"]["id"], "amount": "100", "account_id": usd["id"]}
     _code(api.post("/accounts/receipts", body), 422, "treasury.currency_mismatch")
     assert _balance(api, usd) == 1000
-    receipt = api.ok("post", "/accounts/receipts", {**body, "currency": "USD"}, 201)
+    receipt = api.ok("post", "/accounts/receipts", {**body, "currency": "USD", "exchange_rate": "900"}, 201)
     assert _balance(api, usd) == 1100
     api.ok("post", f"/accounts/settlements/{receipt['id']}/reverse", {"reason": "Engano"})
     assert _balance(api, usd) == 1000
@@ -108,7 +108,7 @@ def test_account_currency_is_locked_after_movements(api, base, client):  # noqa:
 
     assert edit().json()["currency"] == "USD"  # omitir não repõe AOA
     assert edit(currency="eur").json()["currency"] == "EUR"  # ainda sem movimentos
-    api.ok("post", "/accounts/receipts", {"party_id": base["customer"]["id"], "amount": "5", "currency": "EUR",
+    api.ok("post", "/accounts/receipts", {"party_id": base["customer"]["id"], "amount": "5", "currency": "EUR", "exchange_rate": "1000",
                                           "account_id": usd["id"]}, 201)
     _code(edit(currency="AOA"), 409, "treasury.currency_locked")
     assert edit(currency="EUR").status_code == 200

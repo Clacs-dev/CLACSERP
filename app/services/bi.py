@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.core.catalog import SALES_DOC_TYPES
 from app.core.clock import today
 from app.core.deps import CompanyContext
+from app.core.errors import AppError
 from app.models import (
     Customer,
     DomainEvent,
@@ -29,8 +30,13 @@ from app.models import (
     Supplier,
     TreasuryAccount,
 )
+from app.services import accounts as accounts_svc
 
 ZERO = Decimal(0)
+
+
+def _base(value: Decimal, doc) -> Decimal:
+    return accounts_svc.money(value * doc.exchange_rate)
 
 
 def _overdue(item: OpenItem) -> bool:
@@ -48,21 +54,30 @@ def dashboard(db: Session, ctx: CompanyContext) -> dict:
         SalesDocument.company_id == cid, SalesDocument.doc_type.in_(counted),
         SalesDocument.number.is_not(None), SalesDocument.status != "cancelled",
         SalesDocument.issue_date.between(jan1, dec31))).all()
-    sales_total = sum((SALES_DOC_TYPES[d.doc_type].sign * d.total for d in sdocs), ZERO)
+    sales_total = sum((SALES_DOC_TYPES[d.doc_type].sign * _base(d.total, d) for d in sdocs), ZERO)
 
     # Compras (facturas validadas do ano)
     pinv = db.scalars(select(PurchaseInvoice).where(
         PurchaseInvoice.company_id == cid, PurchaseInvoice.status == "validated",
         PurchaseInvoice.invoice_date.between(jan1, dec31))).all()
-    purchases_total = sum((p.total for p in pinv), ZERO)
+    purchases_total = sum((_base(p.total, p) for p in pinv), ZERO)
 
     # Contas correntes
     recv = db.scalars(select(OpenItem).where(OpenItem.company_id == cid, OpenItem.kind == "receivable")).all()
     pay = db.scalars(select(OpenItem).where(OpenItem.company_id == cid, OpenItem.kind == "payable")).all()
-    recv_bal = sum((i.original_amount - i.settled_amount for i in recv), ZERO)
-    recv_over = sum((i.original_amount - i.settled_amount for i in recv if _overdue(i)), ZERO)
-    pay_bal = sum((i.original_amount - i.settled_amount for i in pay), ZERO)
-    pay_over = sum((i.original_amount - i.settled_amount for i in pay if _overdue(i)), ZERO)
+    missing_rates: set[str] = set()
+
+    def total(items) -> Decimal:
+        acc = ZERO
+        for i in items:
+            try:
+                acc += accounts_svc.balance_in_base(db, ctx.company, i)
+            except AppError:  # sem taxa: fica fora da soma, mas à vista em `missing_rates`
+                missing_rates.add(i.currency)
+        return acc
+
+    recv_bal, recv_over = total(recv), total([i for i in recv if _overdue(i)])
+    pay_bal, pay_over = total(pay), total([i for i in pay if _overdue(i)])
 
     # Tesouraria (saldo por moeda)
     accounts = db.scalars(select(TreasuryAccount).where(
@@ -82,6 +97,8 @@ def dashboard(db: Session, ctx: CompanyContext) -> dict:
 
     return {
         "year": year,
+        "currency": ctx.company.base_currency,
+        "missing_rates": sorted(missing_rates),
         "sales": {"documents": len(sdocs), "net_total": sales_total},
         "purchases": {"invoices": len(pinv), "total": purchases_total},
         "receivables": {"open": recv_bal, "overdue": recv_over},
@@ -104,7 +121,7 @@ def sales_monthly(db: Session, ctx: CompanyContext, year: int) -> list[dict]:
         SalesDocument.issue_date.between(date(year, 1, 1), date(year, 12, 31)))).all()
     totals = [ZERO] * 12
     for d in docs:
-        totals[d.issue_date.month - 1] += SALES_DOC_TYPES[d.doc_type].sign * d.total
+        totals[d.issue_date.month - 1] += SALES_DOC_TYPES[d.doc_type].sign * _base(d.total, d)
     return [{"month": m + 1, "total": totals[m]} for m in range(12)]
 
 

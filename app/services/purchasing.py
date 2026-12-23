@@ -29,7 +29,7 @@ from app.models import (
     TaxCode,
 )
 from app.models.base import utcnow
-from app.services import accounts, archive, audit, events, inventory
+from app.services import accounts, archive, audit, events, exchange, inventory
 from app.services.lookup import ensure_unique_code, get_in_company
 from app.services.series import allocate_number, ensure_series
 
@@ -170,11 +170,13 @@ def create_order(db: Session, ctx: CompanyContext, data) -> PurchaseOrder:
         requisition = get_in_company(db, Requisition, data.requisition_id, ctx.company.id, "Requisição", "requisition_id")
         if requisition.status not in ("approved", "converted"):
             raise AppError("purchasing.req_not_approved", "A requisição tem de estar aprovada.", 422, "requisition_id")
+    currency = (data.currency or supplier.currency).upper()
     order = PurchaseOrder(
         tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, status="draft", supplier_id=supplier.id,
         warehouse_id=warehouse.id, requisition_id=requisition.id if requisition else None,
         order_date=data.order_date or today(), expected_date=data.expected_date,
-        currency=data.currency or supplier.currency, exchange_rate=data.exchange_rate or Decimal(1),
+        currency=currency,
+        exchange_rate=exchange.document_rate(db, ctx.company, currency, data.exchange_rate, data.order_date),
         payment_terms_days=data.payment_terms_days if data.payment_terms_days is not None else supplier.payment_terms_days,
         created_by=ctx.user.id,
     )
@@ -267,7 +269,8 @@ def create_receipt(db: Session, ctx: CompanyContext, order: PurchaseOrder, data)
                            f"{src.item_code}: a receber {qty} excede o pendente {remaining}.", 409)
         receipt.lines.append(GoodsReceiptLine(
             order_line_id=src.id, item_id=src.item_id, quantity=qty,
-            unit_cost=money(src.unit_price * (Decimal(1) - src.discount_pct / Decimal(100))),
+            # o stock valoriza-se em moeda base
+            unit_cost=money(src.unit_price * (Decimal(1) - src.discount_pct / Decimal(100)) * order.exchange_rate),
         ))
     if not receipt.lines:
         raise AppError("purchasing.no_lines", "Nada para receber.", 422, "lines")
@@ -323,11 +326,12 @@ def create_invoice(db: Session, ctx: CompanyContext, data) -> PurchaseInvoice:
         raise AppError("purchasing.duplicate_invoice",
                        f"Já existe a factura {data.supplier_invoice_number} deste fornecedor.", 409, "supplier_invoice_number")
     invoice_date = data.invoice_date or today()
+    currency = (data.currency or supplier.currency).upper()
     invoice = PurchaseInvoice(
         tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, status="draft", supplier_id=supplier.id,
         supplier_invoice_number=data.supplier_invoice_number, order_id=order.id if order else None,
-        invoice_date=invoice_date, due_date=data.due_date, currency=data.currency or supplier.currency,
-        exchange_rate=data.exchange_rate or Decimal(1), created_by=ctx.user.id,
+        invoice_date=invoice_date, due_date=data.due_date, currency=currency,
+        exchange_rate=exchange.document_rate(db, ctx.company, currency, data.exchange_rate, invoice_date), created_by=ctx.user.id,
     )
     _fill_invoice_lines(db, ctx, invoice, order, data.lines)
     _compute_totals(invoice)
@@ -423,6 +427,7 @@ def validate_invoice(db: Session, ctx: CompanyContext, invoice: PurchaseInvoice)
         "supplier_id": invoice.supplier_id, "doc_number": invoice.doc_number,
         "supplier_invoice_number": invoice.supplier_invoice_number, "invoice_date": invoice.invoice_date.isoformat(),
         "due_date": invoice.due_date.isoformat() if invoice.due_date else None, "currency": invoice.currency,
+        "exchange_rate": str(invoice.exchange_rate),
         "total": str(invoice.total), "tax_base": str(invoice.tax_base), "tax_total": str(invoice.tax_total),
         "order_id": invoice.order_id,
     })
@@ -485,7 +490,7 @@ def create_return(db: Session, ctx: CompanyContext, data) -> PurchaseReturn:
     ret = PurchaseReturn(
         tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, status="draft", supplier_id=supplier.id,
         warehouse_id=warehouse.id, invoice_id=invoice.id if invoice else None,
-        return_date=data.return_date or today(), currency=data.currency or supplier.currency,
+        return_date=data.return_date or today(), currency=(data.currency or supplier.currency).upper(),
         reason=data.reason, created_by=ctx.user.id,
     )
     for i, ln in enumerate(data.lines):
@@ -521,13 +526,18 @@ def confirm_return(db: Session, ctx: CompanyContext, ret: PurchaseReturn) -> Pur
     )
     db.flush()
     ret.stock_movement_id = movement.id
+    # ao câmbio da factura devolvida, para anular exactamente o que ela lançou
+    source = db.get(PurchaseInvoice, ret.invoice_id) if ret.invoice_id else None
+    rate = exchange.document_rate(db, ctx.company, ret.currency,
+                                  source.exchange_rate if source and source.currency == ret.currency else None,
+                                  ret.return_date)
     allocated = allocate_number(db, _series(db, ctx, "VDV", ret.return_date.year), ctx.company.id)
     ret.number, ret.doc_number = allocated.number, allocated.formatted
     ret.status, ret.confirmed_at, ret.confirmed_by = "confirmed", utcnow(), ctx.user.id
     # evento para Contas Correntes e Contabilidade: reduz o que se deve ao fornecedor
     ev = events.emit(db, ctx.company, "PurchaseReturnConfirmed", "purchase_return", ret.id, {
         "supplier_id": ret.supplier_id, "doc_number": ret.doc_number, "invoice_id": ret.invoice_id,
-        "return_date": ret.return_date.isoformat(), "currency": ret.currency,
+        "return_date": ret.return_date.isoformat(), "currency": ret.currency, "exchange_rate": str(rate),
         "total": str(ret.total), "tax_base": str(ret.tax_base), "tax_total": str(ret.tax_total),
     })
     accounts.apply_event(db, ctx, ev)

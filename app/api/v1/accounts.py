@@ -25,7 +25,7 @@ from app.schemas.accounts import (
     SettlementOut,
 )
 from app.schemas.common import Page
-from app.schemas.treasury import ReversalIn
+from app.schemas.treasury import RejectionIn, ReversalIn
 from app.services import accounts as svc
 from app.services import fiscal_print, statements
 from app.services.lookup import get_in_company
@@ -62,10 +62,11 @@ def _settlement_out(s: Settlement) -> SettlementOut:
     return SettlementOut(
         id=s.id, number=s.number, doc_number=s.doc_number, kind=s.kind, party_type=s.party_type, party_id=s.party_id,
         party_name=s.party_name, settlement_date=s.settlement_date, method=s.method, reference=s.reference,
-        currency=s.currency, amount=s.amount, allocated_amount=s.allocated_amount,
-        unapplied=ZERO if s.status == "reversed" else s.amount - s.allocated_amount, status=s.status,
+        currency=s.currency, exchange_rate=s.exchange_rate, amount=s.amount, allocated_amount=s.allocated_amount,
+        unapplied=ZERO if s.status in ("reversed", "rejected") else s.amount - s.allocated_amount, status=s.status,
         allocations=[AllocationOut.model_validate(a) for a in s.allocations],
         reversal_date=s.reversal_date, reversal_reason=s.reversal_reason, reversed_by=s.reversed_by,
+        rejection_reason=s.rejection_reason,
     )
 
 
@@ -223,6 +224,15 @@ def create_payment(data: SettlementIn, ctx: CompanyContext = Depends(PAYMENTS), 
              summary="Aprovar e executar um pagamento pendente (quem registou não pode aprovar)")
 def approve_payment(sid: str, ctx: CompanyContext = Depends(PAYMENTS_APPROVE), db: Session = Depends(get_db)):
     s = svc.approve_payment(db, ctx, get_in_company(db, Settlement, sid, ctx.company.id, "Liquidação"))
+    db.commit()
+    db.refresh(s)
+    return _settlement_out(s)
+
+
+@router.post("/payments/{sid}/reject", response_model=SettlementOut, summary="Rejeitar um pagamento pendente")
+def reject_payment(sid: str, data: RejectionIn, ctx: CompanyContext = Depends(PAYMENTS_APPROVE),
+                   db: Session = Depends(get_db)):
+    s = svc.reject_payment(db, ctx, get_in_company(db, Settlement, sid, ctx.company.id, "Liquidação"), data.reason)
     db.commit()
     db.refresh(s)
     return _settlement_out(s)

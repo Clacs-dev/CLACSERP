@@ -8,7 +8,7 @@ fica como adiantamento (por aplicar). Uma liquidação confirmada só se corrige
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.core.clock import today
@@ -105,6 +105,7 @@ def apply_event(db: Session, ctx: CompanyContext, event: DomainEvent) -> bool:
             party_id=party_id, party_name=party_name, source_doc_type=doc_type, source_doc_id=event.aggregate_id,
             source_doc_number=p.get("doc_number"), issue_date=issue or today(), due_date=_as_date(p.get("due_date")),
             currency=p.get("currency", ctx.company.base_currency), original_amount=amount,
+            exchange_rate=Decimal(p["exchange_rate"]) if p.get("exchange_rate") else None,
             status="settled" if amount == 0 else "open", created_by=ctx.user.id,
         ))
     event.processed_at = utcnow()
@@ -126,11 +127,33 @@ def process_pending(db: Session, ctx: CompanyContext) -> int:
 # ---------------------------------------------------------------------------
 # Recebimentos e pagamentos (liquidações)
 # ---------------------------------------------------------------------------
-def receivable_balance(db: Session, company_id: str, customer_id: str) -> Decimal:
-    """Saldo em aberto (a receber) de um cliente — soma dos documentos por liquidar."""
+def balance_in_base(db: Session, company, item: OpenItem) -> Decimal:
+    """Saldo do documento em moeda base, ao câmbio com que foi emitido."""
+    rate = exchange.document_rate(db, company, item.currency, item.exchange_rate, item.issue_date)
+    return money((item.original_amount - item.settled_amount) * rate)
+
+
+def credit_exposure(db: Session, ctx: CompanyContext, customer: Customer, amount: Decimal, currency: str,
+                    rate: Decimal) -> Decimal:
+    """Saldo a receber mais `amount`, na moeda do cliente (a do limite de crédito).
+
+    Bloqueia o cliente até ao fim da transacção: duas facturas simultâneas são avaliadas uma após a outra.
+    """
+    db.execute(update(Customer).where(Customer.id == customer.id).values(updated_at=Customer.updated_at)
+               .execution_options(synchronize_session=False))
     rows = db.scalars(select(OpenItem).where(
-        OpenItem.company_id == company_id, OpenItem.kind == "receivable", OpenItem.party_id == customer_id)).all()
-    return sum((i.original_amount - i.settled_amount for i in rows), ZERO)
+        OpenItem.company_id == ctx.company.id, OpenItem.kind == "receivable", OpenItem.party_id == customer.id)
+        .execution_options(populate_existing=True)).all()
+    same = amount if currency == customer.currency else ZERO
+    in_base = ZERO if currency == customer.currency else money(amount * rate)
+    for item in rows:
+        if item.currency == customer.currency:
+            same += item.original_amount - item.settled_amount
+        else:
+            in_base += balance_in_base(db, ctx.company, item)
+    if in_base:
+        same += money(in_base / exchange.get_rate(db, ctx.company, customer.currency))
+    return same
 
 
 def _party(db: Session, ctx: CompanyContext, kind: str, party_id: str):
@@ -158,10 +181,13 @@ def create_settlement(db: Session, ctx: CompanyContext, kind: str, data) -> Sett
     # Pagamento a fornecedor acima do limite da empresa fica pendente de aprovação (§12.2).
     limit = ctx.company.payment_approval_limit or ZERO
     need_approval = kind == "payment" and limit > 0 and money(data.amount) > limit
+    currency = (data.currency or ctx.company.base_currency).upper()
+    on = data.settlement_date or today()
     settlement = Settlement(
         tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, kind=kind, party_type=party_type,
-        party_id=data.party_id, party_name=party_name, settlement_date=data.settlement_date or today(),
-        method=data.method, reference=data.reference, currency=(data.currency or ctx.company.base_currency).upper(),
+        party_id=data.party_id, party_name=party_name, settlement_date=on,
+        method=data.method, reference=data.reference, currency=currency,
+        exchange_rate=exchange.document_rate(db, ctx.company, currency, data.exchange_rate, on),
         amount=money(data.amount), allocated_amount=ZERO,
         status="pending_approval" if need_approval else "confirmed",
         treasury_account_id=getattr(data, "account_id", None), submitted_by=ctx.user.id,
@@ -182,6 +208,11 @@ def create_settlement(db: Session, ctx: CompanyContext, kind: str, data) -> Sett
     return settlement
 
 
+def _currency_payload(settlement: Settlement) -> dict:
+    rate = settlement.exchange_rate
+    return {"currency": settlement.currency, "exchange_rate": str(rate) if rate is not None else None}
+
+
 def _finalize_settlement(db: Session, ctx: CompanyContext, settlement: Settlement) -> None:
     """Numera a liquidação, move o dinheiro (se houver conta) e emite o evento para a Contabilidade."""
     allocated = allocate_number(
@@ -198,14 +229,14 @@ def _finalize_settlement(db: Session, ctx: CompanyContext, settlement: Settlemen
                 "settlement", settlement.id, {
                     "party_id": settlement.party_id, "party_type": settlement.party_type,
                     "amount": str(settlement.amount), "date": settlement.settlement_date.isoformat(),
-                    "account_type": account_type, "doc_number": settlement.doc_number})
+                    "account_type": account_type, "doc_number": settlement.doc_number, **_currency_payload(settlement)})
     # Arquivo digital do recibo/pagamento e, nos recebimentos, envio do recibo ao cliente (DP 71/23).
     company = db.get(Company, ctx.company.id)
     if settlement.kind == "receipt":
         customer = db.get(Customer, settlement.party_id)
         arch = archive.archive_settlement(db, company, settlement, party_nif=customer.nif if customer else None)
         if customer and customer.email:
-            archive.email_receipt(customer.email, company, arch, archive.get_pdf(arch))
+            archive.email_receipt(db, customer.email, company, arch, archive.get_pdf(arch))
     else:
         supplier = db.get(Supplier, settlement.party_id)
         archive.archive_settlement(db, company, settlement, party_nif=supplier.nif if supplier else None)
@@ -239,6 +270,20 @@ def approve_payment(db: Session, ctx: CompanyContext, settlement: Settlement) ->
     _finalize_settlement(db, ctx, settlement)
     settlement.status, settlement.approved_by, settlement.approved_at = "confirmed", ctx.user.id, utcnow()
     _log(db, ctx, "approve", "settlement", settlement.id, {"doc_number": settlement.doc_number})
+    return settlement
+
+
+def reject_payment(db: Session, ctx: CompanyContext, settlement: Settlement, reason: str) -> Settlement:
+    """Recusa um pagamento pendente. Nada foi pago nem liquidado; as alocações ficam como histórico.
+
+    Quem o registou também o pode retirar: a segregação só se aplica a aprovar.
+    """
+    if settlement.status == "rejected":
+        return settlement
+    if settlement.status != "pending_approval":
+        raise AppError("accounts.settlement_state", "Só se rejeita um pagamento pendente de aprovação.", 409)
+    settlement.status, settlement.rejection_reason = "rejected", reason
+    _log(db, ctx, "reject", "settlement", settlement.id, {"amount": str(settlement.amount)}, reason)
     return settlement
 
 
@@ -277,7 +322,8 @@ def reverse_settlement(db: Session, ctx: CompanyContext, settlement: Settlement,
                 "settlement", settlement.id, {
                     "party_id": settlement.party_id, "party_type": settlement.party_type,
                     "amount": str(settlement.amount), "date": on.isoformat(),
-                    "account_type": account.account_type if account else None, "doc_number": settlement.doc_number})
+                    "account_type": account.account_type if account else None, "doc_number": settlement.doc_number,
+                    **_currency_payload(settlement)})  # o mesmo câmbio do original: o estorno anula-o por inteiro
     _log(db, ctx, "reverse", "settlement", settlement.id, {"doc_number": settlement.doc_number, "documents": len(items)}, reason)
     return settlement
 

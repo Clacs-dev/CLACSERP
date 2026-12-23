@@ -92,6 +92,13 @@ def get_rate(db: Session, company, currency: str | None, on_date: date | None = 
     return row.rate
 
 
+def document_rate(db: Session, company, currency: str | None, given: Decimal | None, on_date: date | None) -> Decimal:
+    """Câmbio a fixar num documento: 1 na moeda base; senão o indicado ou a taxa registada para a data (422 sem ela)."""
+    if _norm(currency, company.base_currency) == _norm(company.base_currency):
+        return Decimal(1)
+    return Decimal(given) if given is not None else get_rate(db, company, currency, on_date)
+
+
 def convert_to_base(db: Session, company, amount: Decimal, currency: str | None,
                     on_date: date | None = None) -> Decimal:
     """Converte `amount` (em `currency`) para a moeda base, arredondado às casas decimais da moeda base."""

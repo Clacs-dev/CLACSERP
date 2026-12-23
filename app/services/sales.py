@@ -299,10 +299,10 @@ def _validate_for_issue(db: Session, ctx: CompanyContext, doc: SalesDocument) ->
     customer = _active_customer(db, ctx, doc.customer_id)
     # Limite de crédito: a encomenda/factura não pode levar o saldo do cliente acima do limite.
     if doc.doc_type in ("ECL", "FT", "FR", "ND") and customer.credit_limit and customer.credit_limit > 0:
-        exposure = accounts.receivable_balance(db, ctx.company.id, customer.id) + doc.total
+        exposure = accounts.credit_exposure(db, ctx, customer, doc.total, doc.currency, doc.exchange_rate)
         if exposure > customer.credit_limit:
             raise AppError("sales.credit_limit",
-                           f"Limite de crédito excedido: exposição {exposure} > limite {customer.credit_limit}.", 409)
+                           f"Limite de crédito excedido: exposição {exposure} > limite {customer.credit_limit} {customer.currency}.", 409)
     series = _series(db, ctx, doc.series_id, doc.doc_type)
     if doc.issue_date > today():
         raise AppError("sales.future_date", "A data de emissão não pode ser futura.", 422, "issue_date")

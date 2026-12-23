@@ -108,8 +108,11 @@ class PositionOut(BaseModel):
     balance: Decimal
 
 
-class ReversalIn(BaseModel):
+class RejectionIn(BaseModel):
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=250)]
+
+
+class ReversalIn(RejectionIn):
     reversal_date: date | None = None
 
 
