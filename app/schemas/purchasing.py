@@ -54,12 +54,23 @@ class RequisitionLineIn(BaseModel):
 class RequisitionIn(BaseModel):
     department: str = Field(min_length=1, max_length=100)
     requester: str = Field(min_length=1, max_length=200)
+    warehouse_id: str | None = Field(default=None, description="Armazém a abastecer; conta para o stock mínimo")
     cost_center: str | None = Field(default=None, max_length=60)
     priority: Literal["low", "normal", "high", "urgent"] = "normal"
     justification: str | None = Field(default=None, max_length=500)
     needed_date: date | None = None
     requisition_date: date | None = None
     lines: list[RequisitionLineIn] = Field(min_length=1)
+
+
+class ReplenishmentRequisitionIn(BaseModel):
+    warehouse_id: str
+    item_ids: list[str] = Field(default=[], max_length=1000, description="Vazio: tudo o que está em falta")
+    department: str = Field(default="Armazém", min_length=1, max_length=100)
+    requester: str | None = Field(default=None, min_length=1, max_length=200, description="Omitido: o utilizador")
+    priority: Literal["low", "normal", "high", "urgent"] = "normal"
+    justification: str | None = Field(default=None, max_length=500)
+    needed_date: date | None = None
 
 
 class RequisitionLineOut(ORMModel):
@@ -79,6 +90,7 @@ class RequisitionOut(ORMModel):
     status: str
     department: str
     requester: str
+    warehouse_id: str | None
     cost_center: str | None
     priority: str
     justification: str | None

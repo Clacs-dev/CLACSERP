@@ -18,6 +18,7 @@ from app.models import (
     PurchaseReturn,
     SalesDocument,
     StockBalance,
+    StockLevel,
     StockLot,
     StockMovement,
     StockMovementLine,
@@ -39,8 +40,11 @@ from app.schemas.inventory import (
     MovementIn,
     MovementOut,
     ReasonIn,
+    ReplenishmentOut,
     ReservationOut,
     StockBalanceOut,
+    StockLevelOut,
+    StockLevelsIn,
     StockLotOut,
     TransferIn,
     TransferOut,
@@ -49,6 +53,7 @@ from app.schemas.inventory import (
 )
 from app.services import inventory as svc
 from app.services import lots as lots_svc
+from app.services import replenishment
 from app.services.lookup import ensure_unique_code, get_in_company
 
 router = APIRouter(prefix="/inventory", tags=["Inventários"])
@@ -58,6 +63,7 @@ WH_WRITE = require_permission("inventory.warehouses.write")
 MOV_WRITE = require_permission("inventory.movements.write")
 MOV_CONFIRM = require_permission("inventory.movements.confirm")
 TRF_WRITE = require_permission("inventory.transfers.write")
+LEVEL_WRITE = require_permission("inventory.levels.write")
 COUNT_WRITE = require_permission("inventory.counts.write")
 
 
@@ -168,6 +174,46 @@ def kardex(
         }
         for m, ln in rows
     ]
+
+
+# ---------------------------------------------------------------------------
+# Stock mínimo e reposição
+# ---------------------------------------------------------------------------
+@router.get("/stock-levels", response_model=list[StockLevelOut], summary="Stock mínimo por artigo e armazém")
+def list_levels(warehouse_id: str | None = None, item_id: str | None = None,
+                ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    query = select(StockLevel).where(StockLevel.company_id == ctx.company.id)
+    if warehouse_id:
+        query = query.where(StockLevel.warehouse_id == warehouse_id)
+    if item_id:
+        query = query.where(StockLevel.item_id == item_id)
+    return db.scalars(query.order_by(StockLevel.created_at)).all()
+
+
+@router.put("/stock-levels", response_model=list[StockLevelOut],
+            summary="Definir mínimos (cria ou actualiza os indicados; não mexe nos outros)")
+def set_levels(data: StockLevelsIn, ctx: CompanyContext = Depends(LEVEL_WRITE), db: Session = Depends(get_db)):
+    levels = replenishment.set_levels(db, ctx, data.levels)
+    db.commit()
+    return levels
+
+
+@router.delete("/stock-levels/{level_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Deixar de controlar o mínimo")
+def delete_level(level_id: str, ctx: CompanyContext = Depends(LEVEL_WRITE), db: Session = Depends(get_db)):
+    replenishment.delete_level(db, ctx, get_in_company(db, StockLevel, level_id, ctx.company.id, "Stock mínimo"))
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/replenishment", response_model=list[ReplenishmentOut],
+            summary="Artigos no mínimo ou abaixo, com o que já vem a caminho e a quantidade a encomendar")
+def list_replenishment(
+    warehouse_id: str | None = None,
+    only_low: bool = Query(True, description="False: todos os artigos com mínimo definido"),
+    ctx: CompanyContext = Depends(READ),
+    db: Session = Depends(get_db),
+):
+    return replenishment.status(db, ctx.company.id, warehouse_id, only_low=only_low)
 
 
 # ---------------------------------------------------------------------------

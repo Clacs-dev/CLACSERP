@@ -36,6 +36,7 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     "inventory.movements.confirm": ("inventory", "Confirmar e anular movimentos de stock"),
     "inventory.transfers.write": ("inventory", "Criar, expedir e receber transferências"),
     "inventory.counts.write": ("inventory", "Fazer contagens de inventário e aprovar acertos"),
+    "inventory.levels.write": ("inventory", "Definir o stock mínimo e o nível a repor"),
     # --- Compras (Fase 3)
     "purchasing.read": ("purchasing", "Consultar compras, fornecedores e documentos"),
     "purchasing.suppliers.write": ("purchasing", "Criar e editar fornecedores"),
@@ -121,6 +122,7 @@ SYSTEM_ROLES: dict[str, tuple[str, list[str]]] = {
             "inventory.movements.confirm",
             "inventory.transfers.write",
             "inventory.counts.write",
+            "inventory.levels.write",
         ],
     ),
     "purchasing": (
@@ -128,6 +130,7 @@ SYSTEM_ROLES: dict[str, tuple[str, list[str]]] = {
         [
             "masterdata.items.read",
             "inventory.read",
+            "inventory.levels.write",
             "purchasing.read",
             "purchasing.suppliers.write",
             "purchasing.requisitions.write",

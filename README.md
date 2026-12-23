@@ -89,7 +89,14 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 - A gestão por lote, série ou validade só se altera com **stock zero** do artigo em todos os armazéns.
 - Os lotes não alteram a valorização: o custo continua a ser o médio do armazém.
 
-**Ainda não incluído (Fase 2b):** localizações dentro do armazém, stock mínimo e valorização FIFO.
+**Stock mínimo e reposição (§8):** `GET/PUT /inventory/stock-levels`, `DELETE .../{id}`, `GET /inventory/replenishment`, `POST /purchasing/requisitions/replenishment`.
+
+- Define-se por artigo e armazém o mínimo (`min_quantity`) e o nível a repor (`max_quantity`, superior ao mínimo). Permissão `inventory.levels.write`.
+- O aviso surge quando o **disponível** chega ao mínimo. A proposta desconta o que já vem a caminho: encomendas a fornecedor por receber (rascunhos incluídos), transferências expedidas e requisições pendentes com armazém. As requisições sem `warehouse_id` não contam.
+- Propõe-se a quantidade até ao nível a repor, arredondada para cima às casas decimais da unidade, com o último fornecedor, o último preço e o que há disponível noutros armazéns (`available_elsewhere`).
+- `POST /purchasing/requisitions/replenishment` cria a requisição em rascunho, que segue a aprovação normal. O painel mostra `low_stock` e `out_of_stock`.
+
+**Ainda não incluído (Fase 2b):** localizações dentro do armazém e valorização FIFO.
 
 ### Fase 3 — Compras
 

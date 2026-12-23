@@ -106,6 +106,48 @@ class ExpiryAlertOut(BaseModel):
     status: str
 
 
+# ---------- Stock mínimo e reposição ----------
+class StockLevelIn(BaseModel):
+    warehouse_id: str
+    item_id: str
+    min_quantity: Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=4)]
+    max_quantity: Qty = Field(description="Nível a repor; superior ao mínimo")
+
+
+class StockLevelsIn(BaseModel):
+    levels: list[StockLevelIn] = Field(min_length=1, max_length=1000)
+
+
+class StockLevelOut(ORMModel):
+    id: str
+    warehouse_id: str
+    item_id: str
+    min_quantity: Decimal
+    max_quantity: Decimal
+
+
+class ReplenishmentOut(BaseModel):
+    warehouse_id: str
+    warehouse_code: str
+    item_id: str
+    item_code: str
+    description: str
+    min_quantity: Decimal
+    max_quantity: Decimal
+    available: Decimal
+    ordered: Decimal
+    in_transit: Decimal
+    requested: Decimal
+    projected: Decimal
+    suggested_quantity: Decimal
+    low: bool
+    out_of_stock: bool
+    available_elsewhere: Decimal
+    last_supplier_id: str | None
+    last_supplier_name: str | None
+    estimated_price: Decimal
+
+
 # ---------- Movimentos ----------
 class MovementLineIn(BaseModel):
     item_id: str

@@ -44,6 +44,8 @@ class Requisition(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False)
     department: Mapped[str] = mapped_column(String(100), nullable=False)
     requester: Mapped[str] = mapped_column(String(200), nullable=False)
+    # Armazém a abastecer (opcional): com ele, a requisição pendente conta para a reposição do stock mínimo.
+    warehouse_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("inventory_warehouses.id"))
     cost_center: Mapped[str | None] = mapped_column(String(60))
     priority: Mapped[str] = mapped_column(String(10), default="normal", nullable=False)
     justification: Mapped[str | None] = mapped_column(String(500))

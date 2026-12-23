@@ -46,6 +46,19 @@ class StockBalance(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     avg_cost: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
 
 
+class StockLevel(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
+    """Stock mínimo de um artigo num armazém e nível até ao qual se repõe."""
+
+    __tablename__ = "inventory_stock_levels"
+    __table_args__ = (UniqueConstraint("warehouse_id", "item_id", name="uq_inventory_stock_levels_wh_item"),)
+
+    warehouse_id: Mapped[str] = mapped_column(String(36), ForeignKey("inventory_warehouses.id"), nullable=False)
+    item_id: Mapped[str] = mapped_column(String(36), ForeignKey("items.id"), nullable=False, index=True)
+    min_quantity: Mapped[Decimal] = mapped_column(DecimalType(18, 4), nullable=False)
+    max_quantity: Mapped[Decimal] = mapped_column(DecimalType(18, 4), nullable=False)
+    last_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class StockMovement(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     """Movimento de stock num armazém (cabeçalho). Tipos: in, out, adjustment, transfer_out, transfer_in.
     Estados: draft, confirmed, cancelled. Só os confirmados afectam os saldos."""

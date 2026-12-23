@@ -112,8 +112,10 @@ def _validate_item(db: Session, ctx: CompanyContext, item_id: str, field: str) -
 # Requisições internas
 # ---------------------------------------------------------------------------
 def create_requisition(db: Session, ctx: CompanyContext, data) -> Requisition:
+    if data.warehouse_id:
+        get_in_company(db, inventory.Warehouse, data.warehouse_id, ctx.company.id, "Armazém", "warehouse_id")
     req = Requisition(
-        tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, status="draft",
+        warehouse_id=data.warehouse_id, tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, status="draft",
         department=data.department, requester=data.requester, cost_center=data.cost_center,
         priority=data.priority, justification=data.justification, needed_date=data.needed_date,
         requisition_date=data.requisition_date or today(), created_by=ctx.user.id,

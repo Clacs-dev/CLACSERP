@@ -31,7 +31,7 @@ from app.models import (
     TreasuryAccount,
 )
 from app.services import accounts as accounts_svc
-from app.services import lots
+from app.services import lots, replenishment
 
 ZERO = Decimal(0)
 
@@ -93,6 +93,7 @@ def dashboard(db: Session, ctx: CompanyContext) -> dict:
     items_with_stock = sum(1 for b in balances if b.quantity > 0)
 
     alerts = lots.expiry_alerts(db, cid)
+    low = replenishment.status(db, cid)
 
     # RH (último processamento)
     last_run = db.scalar(select(PayrollRun).where(PayrollRun.company_id == cid)
@@ -109,6 +110,7 @@ def dashboard(db: Session, ctx: CompanyContext) -> dict:
         "treasury": {"accounts": len(accounts),
                      "balances": [{"currency": c, "balance": v} for c, v in sorted(treasury_by_ccy.items())]},
         "inventory": {"items_with_stock": items_with_stock, "stock_value": stock_value,
+                      "low_stock": len(low), "out_of_stock": sum(r["out_of_stock"] for r in low),
                       "expired_lots": sum(a["expired"] for a in alerts),
                       "expiring_lots": sum(not a["expired"] for a in alerts)},
         "payroll": ({"period": f"{last_run.year}-{last_run.month:02d}", "net_total": last_run.total_net}

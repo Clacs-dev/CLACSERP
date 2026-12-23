@@ -34,6 +34,7 @@ from app.schemas.purchasing import (
     ReasonIn,
     ReceiptIn,
     ReceiptOut,
+    ReplenishmentRequisitionIn,
     RequisitionIn,
     RequisitionOut,
     ReturnIn,
@@ -43,6 +44,7 @@ from app.schemas.purchasing import (
 )
 from app.services import purchasing as svc
 from app.services import quotations as quo
+from app.services import replenishment
 from app.services.lookup import get_in_company
 
 router = APIRouter(prefix="/purchasing", tags=["Compras"])
@@ -128,6 +130,13 @@ def list_requisitions(
              summary="Criar requisição interna")
 def create_requisition(data: RequisitionIn, ctx: CompanyContext = Depends(REQW), db: Session = Depends(get_db)):
     return _commit(db, svc.create_requisition(db, ctx, data))
+
+
+@router.post("/requisitions/replenishment", response_model=RequisitionOut, status_code=status.HTTP_201_CREATED,
+             summary="Criar requisição (rascunho) com o que falta para repor o stock mínimo")
+def create_replenishment_requisition(data: ReplenishmentRequisitionIn, ctx: CompanyContext = Depends(REQW),
+                                     db: Session = Depends(get_db)):
+    return _commit(db, replenishment.create_requisition(db, ctx, data))
 
 
 @router.get("/requisitions/{rid}", response_model=RequisitionOut, summary="Consultar requisição")
