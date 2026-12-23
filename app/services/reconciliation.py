@@ -97,7 +97,7 @@ def cancel_statement(db: Session, ctx: CompanyContext, statement: BankStatement,
     if statement.status == "cancelled":
         return statement
     _editable(ctx, statement)
-    for match_id in {ln.match_id for ln in statement.lines if ln.match_id}:
+    for match_id in db.scalars(select(ReconciliationMatch.id).where(ReconciliationMatch.statement_id == statement.id)).all():
         _release(db, statement, match_id)
     statement.status = "cancelled"
     _log(db, ctx, "cancel", "bank_statement", statement.id, None, reason)
@@ -197,7 +197,11 @@ def _lines(statement: BankStatement, line_ids: list[str]) -> list[BankStatementL
 
 
 def manual_match(db: Session, ctx: CompanyContext, statement: BankStatement, data) -> ReconciliationMatch:
-    """Liga linhas e movimentos escolhidos à mão. Podem ser vários de cada lado, desde que a soma seja igual."""
+    """Liga linhas e movimentos escolhidos à mão. Podem ser vários de cada lado, desde que a soma seja igual.
+
+    Sem linhas, os movimentos têm de se anular entre si: é o caso de um engano e do seu estorno, que o banco
+    nunca chegou a ver.
+    """
     _editable(ctx, statement)
     lines = _lines(statement, data.line_ids)
     movements = []
@@ -213,7 +217,7 @@ def manual_match(db: Session, ctx: CompanyContext, statement: BankStatement, dat
     bank, books = sum((ln.amount for ln in lines), ZERO), sum((_signed(m) for m in movements), ZERO)
     if bank != books:
         raise AppError("treasury.match_amount", f"As somas não coincidem: banco {bank}, movimentos {books}.", 409)
-    match = _link(db, ctx, statement, lines, movements, "manual")
+    match = _link(db, ctx, statement, lines, movements, "manual" if lines else "netted")
     _log(db, ctx, "match", "bank_statement", statement.id, {"match": match.id, "amount": str(bank)})
     return match
 
@@ -236,7 +240,8 @@ def movement_from_line(db: Session, ctx: CompanyContext, statement: BankStatemen
 def unmatch(db: Session, ctx: CompanyContext, statement: BankStatement, match_id: str) -> BankStatement:
     """Desfaz uma correspondência. Um movimento criado a partir do banco mantém-se: o dinheiro mexeu mesmo."""
     _editable(ctx, statement)
-    if not any(ln.match_id == match_id for ln in statement.lines):
+    match = db.get(ReconciliationMatch, match_id)
+    if match is None or match.statement_id != statement.id:
         raise AppError("treasury.match_not_found", "Correspondência não encontrada neste extracto.", 404)
     _release(db, statement, match_id)
     _log(db, ctx, "unmatch", "bank_statement", statement.id, {"match": match_id})

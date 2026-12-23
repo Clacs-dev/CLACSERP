@@ -3,6 +3,8 @@
 Links gerados no arquivo digital. Respeita expiração, revogação e acesso restrito por email.
 """
 
+from html import escape
+
 from fastapi import APIRouter, Depends, Form, Response
 from fastapi.responses import HTMLResponse
 from sqlalchemy.orm import Session
@@ -48,7 +50,9 @@ def _validation_body(p: dict, token: str) -> str:
         ("Assinatura (hash)", p["assinatura"] or "—"),
         ("SHA-256", p["sha256"]),
     ]
-    tr = "".join(f'<tr><td class="k">{k}</td><td>{v}</td></tr>' for k, v in rows)
+    if p["estornado"]:
+        badge = f"✗ Documento estornado em {p['data_estorno']}: já não tem efeito"
+    tr = "".join(f'<tr><td class="k">{k}</td><td>{escape(str(v))}</td></tr>' for k, v in rows)
     return (f'<p><span class="badge">{badge}</span></p><table>{tr}</table>'
             f'<a class="btn" href="/api/v1/public/d/{token}/pdf">Abrir PDF</a>')
 
@@ -73,7 +77,7 @@ def view(token: str, db: Session = Depends(get_db)):
     svc.register_view(db, state["share"], state["recipient"])
     db.commit()
     payload = svc.validation_payload(db, state["archive"])
-    return HTMLResponse(_html_page("Validação de documento", _validation_body(payload, token)))
+    return HTMLResponse(_html_page("Validação de documento", _validation_body(payload, token), ok=not payload["estornado"]))
 
 
 @router.get("/d/{token}/json", summary="Validação de um documento (JSON)")

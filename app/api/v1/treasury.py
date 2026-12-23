@@ -23,10 +23,12 @@ from app.schemas.treasury import (
     MovementOut,
     PositionOut,
     ReasonIn,
+    ReversalIn,
     StatementOut,
     StatementSummary,
     TransferIn,
     TransferOut,
+    TransferReversalIn,
 )
 from app.services import cash, reconciliation
 from app.services import treasury as svc
@@ -37,6 +39,7 @@ router = APIRouter(prefix="/treasury", tags=["Tesouraria"])
 READ = require_permission("treasury.read")
 ACC = require_permission("treasury.accounts.write")
 MOV = require_permission("treasury.movements.write")
+REV = require_permission("treasury.movements.reverse")
 TRF = require_permission("treasury.transfers.write")
 CASH = require_permission("treasury.cash.write")
 REC = require_permission("treasury.reconciliation.write")
@@ -140,6 +143,12 @@ def cancel_movement(mid: str, data: ReasonIn, ctx: CompanyContext = Depends(MOV)
     return _commit(db, svc.cancel_movement(db, ctx, _mov(db, ctx, mid), data.reason))
 
 
+@router.post("/movements/{mid}/reverse", response_model=MovementOut, status_code=status.HTTP_201_CREATED,
+             summary="Estornar movimento confirmado (devolve o movimento inverso)")
+def reverse_movement(mid: str, data: ReversalIn, ctx: CompanyContext = Depends(REV), db: Session = Depends(get_db)):
+    return _commit(db, svc.reverse_movement(db, ctx, _mov(db, ctx, mid), data.reason, data.reversal_date))
+
+
 # ---------------------------------------------------------------------------
 # Transferências
 # ---------------------------------------------------------------------------
@@ -180,6 +189,11 @@ def execute_transfer(tid: str, ctx: CompanyContext = Depends(TRF), db: Session =
 @router.post("/transfers/{tid}/cancel", response_model=TransferOut, summary="Anular transferência interna")
 def cancel_transfer(tid: str, data: ReasonIn, ctx: CompanyContext = Depends(TRF), db: Session = Depends(get_db)):
     return _commit(db, svc.cancel_transfer(db, ctx, _trf(db, ctx, tid), data.reason))
+
+
+@router.post("/transfers/{tid}/reverse", response_model=TransferOut, summary="Estornar transferência executada")
+def reverse_transfer(tid: str, data: TransferReversalIn, ctx: CompanyContext = Depends(REV), db: Session = Depends(get_db)):
+    return _commit(db, svc.reverse_transfer(db, ctx, _trf(db, ctx, tid), data.reason, data.reversal_date, data.refund_fee))
 
 
 # ---------------------------------------------------------------------------

@@ -2,7 +2,7 @@
 
 Os **documentos em aberto** (open items) nascem dos eventos de facturação (Vendas e Compras).
 As **liquidações** (recebimentos de clientes e pagamentos a fornecedores) alocam-se a esses documentos;
-o que sobra fica como **adiantamento** (por aplicar). Compensação NC↔FT e cobranças ficam para a Fase 4b.
+o que sobra fica como **adiantamento** (por aplicar). Uma liquidação errada estorna-se: nunca se apaga.
 """
 
 from datetime import date, datetime
@@ -61,6 +61,10 @@ class Settlement(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     submitted_by: Mapped[str | None] = mapped_column(String(36))
     approved_by: Mapped[str | None] = mapped_column(String(36))
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reversed_by: Mapped[str | None] = mapped_column(String(36))
+    reversal_date: Mapped[date | None] = mapped_column(Date)  # data com efeito no extracto e na contabilidade
+    reversal_reason: Mapped[str | None] = mapped_column(String(300))
 
     allocations: Mapped[list["SettlementAllocation"]] = relationship(
         back_populates="settlement", cascade="all, delete-orphan", lazy="selectin"

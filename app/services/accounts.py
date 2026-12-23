@@ -2,7 +2,7 @@
 
 Os documentos em aberto nascem dos eventos de facturação (outbox): vendas geram contas a receber,
 compras geram contas a pagar. Recebimentos e pagamentos alocam-se a esses documentos; o remanescente
-fica como adiantamento (por aplicar). Compensação NC↔FT, cobranças e estorno ficam para a Fase 4b.
+fica como adiantamento (por aplicar). Uma liquidação confirmada só se corrige por estorno.
 """
 
 from datetime import date
@@ -236,6 +236,38 @@ def allocate(db: Session, ctx: CompanyContext, settlement: Settlement, allocatio
         raise AppError("accounts.settlement_state", "A liquidação não aceita novas alocações.", 409)
     _apply(db, ctx, settlement, allocations)
     _log(db, ctx, "allocate", "settlement", settlement.id, {"allocated": str(settlement.allocated_amount)})
+    return settlement
+
+
+def reverse_settlement(db: Session, ctx: CompanyContext, settlement: Settlement, reason: str,
+                       on: date | None = None) -> Settlement:
+    """Estorna um recebimento ou pagamento: reabre os documentos, devolve o dinheiro à conta e avisa a Contabilidade.
+
+    A liquidação e as suas alocações ficam guardadas como histórico; só deixam de contar.
+    """
+    if settlement.status == "reversed":
+        return settlement
+    if settlement.status != "confirmed":
+        raise AppError("accounts.settlement_state", "Só se estorna uma liquidação confirmada.", 409)
+    on = treasury.reversal_day(settlement.settlement_date, on)
+    items: dict[str, OpenItem] = {}
+    for alloc in settlement.allocations:
+        item = items.get(alloc.open_item_id) or db.get(OpenItem, alloc.open_item_id)
+        items[item.id] = item
+        item.settled_amount = item.settled_amount - alloc.amount
+        item.status = "partially_settled" if item.settled_amount > 0 else "open"
+        _reflect_sales_status(db, item)
+    treasury.reverse_settlement_posting(db, ctx, settlement.id, reason, on)
+    settlement.allocated_amount = ZERO
+    settlement.status, settlement.reversed_at, settlement.reversed_by = "reversed", utcnow(), ctx.user.id
+    settlement.reversal_date, settlement.reversal_reason = on, reason
+    account = db.get(TreasuryAccount, settlement.treasury_account_id) if settlement.treasury_account_id else None
+    events.emit(db, ctx.company, "CustomerReceiptReversed" if settlement.kind == "receipt" else "SupplierPaymentReversed",
+                "settlement", settlement.id, {
+                    "party_id": settlement.party_id, "party_type": settlement.party_type,
+                    "amount": str(settlement.amount), "date": on.isoformat(),
+                    "account_type": account.account_type if account else None, "doc_number": settlement.doc_number})
+    _log(db, ctx, "reverse", "settlement", settlement.id, {"doc_number": settlement.doc_number, "documents": len(items)}, reason)
     return settlement
 
 

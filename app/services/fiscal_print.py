@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import io
 from decimal import Decimal
+from xml.sax.saxutils import escape
 
 from reportlab.lib.pagesizes import A4
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
@@ -153,4 +154,49 @@ def build_purchase_invoice_pdf(company: Company, invoice, supplier) -> bytes:
     SimpleDocTemplate(buf, pagesize=A4, topMargin=1.6 * 28.35, bottomMargin=1.4 * 28.35,
                       leftMargin=1.8 * 28.35, rightMargin=1.8 * 28.35,
                       title=f"VFT {invoice.doc_number or ''}".strip()).build(story)
+    return buf.getvalue()
+
+
+def build_statement_pdf(company: Company, data: dict) -> bytes:
+    """Extracto de conta corrente (documento informativo, sem valor fiscal)."""
+    receivable = data["kind"] == "receivable"
+    head = [Paragraph("Extracto de conta", TITLE),
+            Paragraph(f"De {data['date_from']:%d/%m/%Y} a {data['date_to']:%d/%m/%Y}", RIGHT)]
+    top = Table([[_emit_block(company), head]], colWidths=[10.5 * 28.35, 6.3 * 28.35])
+    top.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    story = [top, Spacer(1, 10), Paragraph(f"<b>{'Cliente' if receivable else 'Fornecedor'}</b>", NORMAL),
+             Paragraph(escape(f"{data['party_code']} · {data['party_name']}"), NORMAL),
+             Paragraph(f"NIF: {escape(data['party_nif'] or '—')}", SMALL), Spacer(1, 10)]
+    if not data["currencies"]:
+        story.append(Paragraph("Sem movimentos nem saldo neste período.", NORMAL))
+    for sec in data["currencies"]:
+        def row(cells):
+            return [Paragraph(escape(c), CELL if i < 4 else CELLR) for i, c in enumerate(cells)]
+        rows = [[Paragraph(h, CELLH if i < 4 else CELLHR) for i, h in enumerate(
+            ("Data", "Documento", "Descrição", "Vencimento", "Débito", "Crédito", "Saldo"))]]
+        rows.append(row(("", "", "Saldo anterior", "", "", "", _money(sec["opening_balance"]))))
+        for ln in sec["lines"]:
+            rows.append(row((
+                f"{ln['date']:%d/%m/%Y}", ln["doc_number"] or "—", ln["description"],
+                f"{ln['due_date']:%d/%m/%Y}" if ln["due_date"] else "", _money(ln["debit"]) if ln["debit"] else "",
+                _money(ln["credit"]) if ln["credit"] else "", _money(ln["balance"]))))
+        rows.append(row(("", "", "Totais do período", "", _money(sec["total_debit"]), _money(sec["total_credit"]),
+                         _money(sec["closing_balance"]))))
+        table = Table(rows, repeatRows=1, colWidths=[w * 28.35 for w in (2.0, 2.7, 4.1, 2.4, 2.1, 2.1, 2.2)])
+        table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), ACCENT), ("GRID", (0, 0), (-1, -1), 0.4, BORDER),
+                                   ("BACKGROUND", (0, 1), (-1, 1), LIGHT), ("BACKGROUND", (0, -1), (-1, -1), LIGHT),
+                                   ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+        balance = sec["closing_balance"]
+        if balance == 0:
+            meaning = "Conta saldada"
+        elif receivable:
+            meaning = "A pagar pelo cliente" if balance > 0 else "A favor do cliente"
+        else:
+            meaning = "A pagar ao fornecedor" if balance > 0 else "A favor da empresa"
+        story += [Paragraph(f"Moeda: {sec['currency']}", SMALL), Spacer(1, 3), table, Spacer(1, 6),
+                  Paragraph(f"<b>{meaning}: {_money(abs(balance))} {sec['currency']}</b>", RIGHT), Spacer(1, 12)]
+    _footer(story, "Documento informativo, sem valor fiscal.")
+    buf = io.BytesIO()
+    SimpleDocTemplate(buf, pagesize=A4, topMargin=1.6 * 28.35, bottomMargin=1.4 * 28.35, leftMargin=1.7 * 28.35,
+                      rightMargin=1.7 * 28.35, title="Extracto de conta").build(story)
     return buf.getvalue()

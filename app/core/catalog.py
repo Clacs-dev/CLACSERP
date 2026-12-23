@@ -50,6 +50,7 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     "accounts.receipts.write": ("accounts", "Registar recebimentos de clientes e alocá-los"),
     "accounts.payments.write": ("accounts", "Registar pagamentos a fornecedores e alocá-los"),
     "accounts.payments.approve": ("accounts", "Aprovar pagamentos acima do limite"),
+    "accounts.settlements.reverse": ("accounts", "Estornar recebimentos e pagamentos"),
     "accounts.collections.write": ("accounts", "Gerir cobranças e lembretes de dívida"),
     # --- Multimoeda / taxas de câmbio
     "exchange.rates.read": ("exchange", "Consultar taxas de câmbio"),
@@ -59,6 +60,7 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     "treasury.accounts.write": ("treasury", "Criar e editar contas bancárias e caixas"),
     "treasury.movements.write": ("treasury", "Registar, confirmar e reconciliar movimentos"),
     "treasury.transfers.write": ("treasury", "Criar e executar transferências internas"),
+    "treasury.movements.reverse": ("treasury", "Estornar movimentos e transferências de tesouraria"),
     "treasury.cash.write": ("treasury", "Abrir, conferir e fechar sessões de caixa"),
     "treasury.reconciliation.write": ("treasury", "Importar extractos e reconciliar contas bancárias"),
     # --- Contabilidade (Fase 6)

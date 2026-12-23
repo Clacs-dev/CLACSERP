@@ -6,6 +6,7 @@ Caixas não podem ficar negativas (os bancos admitem descoberto). Sessões de ca
 importação de extractos e reconciliação bancária em `reconciliation.py`.
 """
 
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import select
@@ -208,6 +209,65 @@ def cancel_transfer(db: Session, ctx: CompanyContext, transfer: TreasuryTransfer
     return transfer
 
 
+def reversal_day(original: date, requested: date | None) -> date:
+    """Data do estorno: hoje por omissão, nunca antes do original nem no futuro."""
+    on = requested or today()
+    if on < original:
+        raise AppError("treasury.reversal_date", "O estorno não pode ter data anterior à do original.", 422, "reversal_date")
+    if on > today():
+        raise AppError("treasury.reversal_date", "O estorno não pode ter data futura.", 422, "reversal_date")
+    return on
+
+
+def _reverse_posting(db: Session, ctx: CompanyContext, mov: TreasuryMovement, reason: str, on: date,
+                     amount: Decimal | None = None) -> TreasuryMovement:
+    """Lança o movimento inverso e liga os dois. O original não se altera: ambos contam no saldo."""
+    account = db.get(TreasuryAccount, mov.account_id)
+    inverse = _post(db, ctx, account, -mov.direction, mov.amount if amount is None else amount, mov.category,
+                    f"Estorno de {mov.doc_number}: {reason}"[:300], mov.id, mov.reference, source_type="reversal",
+                    counterparty=mov.counterparty, movement_date=on)
+    db.flush()
+    inverse.reverses_id, mov.reversed_by_id = mov.id, inverse.id
+    return inverse
+
+
+def reverse_movement(db: Session, ctx: CompanyContext, mov: TreasuryMovement, reason: str,
+                     on: date | None = None) -> TreasuryMovement:
+    """Estorna um movimento manual confirmado e devolve o movimento inverso."""
+    if mov.reversed_by_id:
+        return db.get(TreasuryMovement, mov.reversed_by_id)  # idempotente
+    if mov.status not in ("confirmed", "reconciled"):
+        raise AppError("treasury.not_confirmed", "Só se estornam movimentos confirmados; um rascunho anula-se.", 409)
+    origin = {"settlement": "Estorne o recebimento ou pagamento que lhe deu origem.",
+              "transfer": "Estorne a transferência que lhe deu origem.",
+              "cash_session": "O acerto de fecho de caixa não se estorna: registe um movimento de correcção.",
+              "reversal": "Um estorno não se estorna: registe de novo o movimento."}.get(mov.source_type)
+    if origin:
+        raise AppError("treasury.cannot_reverse", origin, 409)
+    inverse = _reverse_posting(db, ctx, mov, reason, reversal_day(mov.movement_date, on))
+    _log(db, ctx, "reverse", "treasury_movement", mov.id, {"reversal": inverse.doc_number}, reason)
+    return inverse
+
+
+def reverse_transfer(db: Session, ctx: CompanyContext, transfer: TreasuryTransfer, reason: str, on: date | None = None,
+                     refund_fee: bool = True) -> TreasuryTransfer:
+    """Devolve o dinheiro à origem. Com refund_fee=False, os encargos continuam a ser um custo."""
+    if transfer.status == "reversed":
+        return transfer
+    if transfer.status != "executed":
+        raise AppError("treasury.transfer_state", "Só se estorna uma transferência executada.", 409)
+    on = reversal_day(transfer.transfer_date, on)
+    legs = db.scalars(select(TreasuryMovement).where(
+        TreasuryMovement.company_id == ctx.company.id, TreasuryMovement.source_type == "transfer",
+        TreasuryMovement.source_id == transfer.id).order_by(TreasuryMovement.direction.desc())).all()
+    for leg in legs:  # primeiro sai do destino, que é onde o dinheiro pode já não existir
+        amount = transfer.amount if leg.direction < 0 and not refund_fee else leg.amount
+        _reverse_posting(db, ctx, leg, reason, on, amount)
+    transfer.status, transfer.reversed_at, transfer.reversal_reason = "reversed", utcnow(), reason
+    _log(db, ctx, "reverse", "treasury_transfer", transfer.id, {"refund_fee": refund_fee}, reason)
+    return transfer
+
+
 # ---------------------------------------------------------------------------
 # Movimento confirmado interno (usado por transferências e liquidações)
 # ---------------------------------------------------------------------------
@@ -245,3 +305,12 @@ def post_settlement(db: Session, ctx: CompanyContext, account_id: str, kind: str
     return _post(db, ctx, account, direction, amount, category,
                  "Recebimento" if kind == "receipt" else "Pagamento", settlement_id, reference,
                  source_type="settlement", counterparty=counterparty)
+
+
+def reverse_settlement_posting(db: Session, ctx: CompanyContext, settlement_id: str, reason: str, on: date) -> None:
+    """Estorna o movimento de uma liquidação, se ela mexeu em dinheiro."""
+    mov = db.scalar(select(TreasuryMovement).where(
+        TreasuryMovement.company_id == ctx.company.id, TreasuryMovement.source_type == "settlement",
+        TreasuryMovement.source_id == settlement_id))
+    if mov is not None and not mov.reversed_by_id:
+        _reverse_posting(db, ctx, mov, reason, on)

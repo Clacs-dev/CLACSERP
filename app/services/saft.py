@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import base64
 from collections import defaultdict
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from xml.etree import ElementTree as ET
 
@@ -123,9 +123,18 @@ def gross_total_base(doc: SalesDocument) -> Decimal:
 # ---------------------------------------------------------------------------
 # Assinatura (cadeia de Hash por série)
 # ---------------------------------------------------------------------------
+def _dt(value) -> str:
+    """Data/hora em UTC. O PostgreSQL devolve `timestamptz` no fuso da sessão; o SQLite devolve sem fuso
+    (gravado em UTC). Normalizar evita que a assinatura e o SAF-T dependam do fuso do servidor."""
+    value = value or datetime.now(timezone.utc)
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc)
+    return value.strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def _signature_payload(doc: SalesDocument, previous_hash: str) -> str:
     """Cadeia assinada: Data;DataHoraRegisto;NºDocumento;TotalComImposto;HashAnterior."""
-    system_entry = (doc.issued_at or datetime.utcnow()).strftime("%Y-%m-%dT%H:%M:%S")
+    system_entry = _dt(doc.issued_at)
     return f"{doc.issue_date:%Y-%m-%d};{system_entry};{doc.doc_number};{_two(gross_total_base(doc))};{previous_hash}"
 
 
@@ -265,7 +274,7 @@ def _master_files(root: ET.Element, customers: list[Customer], suppliers, items:
 def _doc_status(parent: ET.Element, status_tag: str, date_tag: str, issued_at, source_id: str) -> None:
     st = _el(parent, "DocumentStatus")
     _el(st, status_tag, "N")
-    _el(st, date_tag, (issued_at or datetime.utcnow()).strftime("%Y-%m-%dT%H:%M:%S"))
+    _el(st, date_tag, _dt(issued_at))
     _el(st, "SourceID", source_id)
     _el(st, "SourceBilling", "P")
 
@@ -300,7 +309,7 @@ def _src(doc: SalesDocument) -> str:
 
 
 def _entry(doc: SalesDocument) -> str:
-    return (doc.issued_at or datetime.utcnow()).strftime("%Y-%m-%dT%H:%M:%S")
+    return _dt(doc.issued_at)
 
 
 def _totals(parent: ET.Element, doc: SalesDocument) -> None:
@@ -409,10 +418,6 @@ def _purchase_invoice(parent: ET.Element, inv_doc, supplier_code: str, rate) -> 
         _el(cur, "ExchangeRate", _num(rate))
 
 
-def _dt(value) -> str:
-    return (value or datetime.utcnow()).strftime("%Y-%m-%dT%H:%M:%S")
-
-
 # ---------------------------------------------------------------------------
 # Payments (recibos de clientes)
 # ---------------------------------------------------------------------------
@@ -423,9 +428,15 @@ def _payment(parent: ET.Element, s: Settlement, customer_code: dict, open_items:
     _el(pay, "TransactionDate", s.settlement_date.isoformat())
     _el(pay, "PaymentType", "RC")
     st = _el(pay, "DocumentStatus")
-    _el(st, "PaymentStatus", "N")
-    _el(st, "PaymentStatusDate", _dt(s.created_at))
-    _el(st, "SourceID", (s.submitted_by or "0")[:30])
+    if s.status == "reversed":
+        _el(st, "PaymentStatus", "A")
+        _el(st, "PaymentStatusDate", _dt(s.reversed_at))
+        _el(st, "Reason", (s.reversal_reason or "Estorno")[:50])
+        _el(st, "SourceID", (s.reversed_by or "0")[:30])
+    else:
+        _el(st, "PaymentStatus", "N")
+        _el(st, "PaymentStatusDate", _dt(s.created_at))
+        _el(st, "SourceID", (s.submitted_by or "0")[:30])
     _el(st, "SourcePayment", "P")
     pm = _el(pay, "PaymentMethod")
     _el(pm, "PaymentMechanism", PAYMENT_MECHANISM.get(s.method, "OU"))
@@ -598,7 +609,7 @@ def build_saft(db: Session, company: Company, year: int, month: int | None = Non
         .where(
             Settlement.company_id == company.id,
             Settlement.kind == "receipt",
-            Settlement.status == "confirmed",
+            Settlement.status.in_(("confirmed", "reversed")),
             Settlement.settlement_date >= start,
             Settlement.settlement_date <= end,
         )
@@ -669,7 +680,7 @@ def build_saft(db: Session, company: Company, year: int, month: int | None = Non
         pm = _el(source, "Payments")
         _el(pm, "NumberOfEntries", str(len(receipts)))
         _el(pm, "TotalDebit", _two(ZERO))
-        _el(pm, "TotalCredit", _two(sum((_money(s.amount) for s in receipts), ZERO)))
+        _el(pm, "TotalCredit", _two(sum((_money(s.amount) for s in receipts if s.status != "reversed"), ZERO)))
         for s in receipts:
             _payment(pm, s, customer_code, open_items)
 

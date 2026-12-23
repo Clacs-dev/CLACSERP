@@ -1,8 +1,9 @@
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
+from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -12,6 +13,7 @@ from app.core.deps import CompanyContext, get_company_context, require_permissio
 from app.core.errors import AppError
 from app.models import CollectionReminder, OpenItem, Settlement
 from app.schemas.accounts import (
+    AccountStatementOut,
     AgingRowOut,
     AllocateIn,
     AllocationOut,
@@ -23,7 +25,9 @@ from app.schemas.accounts import (
     SettlementOut,
 )
 from app.schemas.common import Page
+from app.schemas.treasury import ReversalIn
 from app.services import accounts as svc
+from app.services import fiscal_print, statements
 from app.services.lookup import get_in_company
 
 router = APIRouter(prefix="/accounts", tags=["Contas Correntes"])
@@ -33,6 +37,7 @@ RECEIPTS = require_permission("accounts.receipts.write")
 PAYMENTS = require_permission("accounts.payments.write")
 PAYMENTS_APPROVE = require_permission("accounts.payments.approve")
 COLLECTIONS = require_permission("accounts.collections.write")
+REVERSE = require_permission("accounts.settlements.reverse")
 
 ZERO = Decimal(0)
 
@@ -58,8 +63,9 @@ def _settlement_out(s: Settlement) -> SettlementOut:
         id=s.id, number=s.number, doc_number=s.doc_number, kind=s.kind, party_type=s.party_type, party_id=s.party_id,
         party_name=s.party_name, settlement_date=s.settlement_date, method=s.method, reference=s.reference,
         currency=s.currency, amount=s.amount, allocated_amount=s.allocated_amount,
-        unapplied=s.amount - s.allocated_amount, status=s.status,
+        unapplied=ZERO if s.status == "reversed" else s.amount - s.allocated_amount, status=s.status,
         allocations=[AllocationOut.model_validate(a) for a in s.allocations],
+        reversal_date=s.reversal_date, reversal_reason=s.reversal_reason, reversed_by=s.reversed_by,
     )
 
 
@@ -111,6 +117,27 @@ def balances(kind: str = Query("receivable"), ctx: CompanyContext = Depends(READ
            for pid, v in acc.items() if v["count"]]
     out.sort(key=lambda p: p.balance, reverse=True)
     return out
+
+
+@router.get("/statement", response_model=AccountStatementOut, summary="Extracto de conta de um cliente ou fornecedor")
+def account_statement(
+    party_id: str, kind: Literal["receivable", "payable"] = "receivable",
+    date_from: date | None = Query(None, description="Por omissão, 1 de Janeiro do ano final"),
+    date_to: date | None = Query(None, description="Por omissão, hoje"),
+    ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
+):
+    return statements.account_statement(db, ctx, kind, party_id, date_from, date_to)
+
+
+@router.get("/statement.pdf", summary="Extracto de conta em PDF")
+def account_statement_pdf(
+    party_id: str, kind: Literal["receivable", "payable"] = "receivable",
+    date_from: date | None = None, date_to: date | None = None,
+    ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
+):
+    data = statements.account_statement(db, ctx, kind, party_id, date_from, date_to)
+    return Response(content=fiscal_print.build_statement_pdf(ctx.company, data), media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="extracto-{data["date_to"]}.pdf"'})
 
 
 # ---------------------------------------------------------------------------
@@ -230,6 +257,16 @@ def get_settlement(sid: str, ctx: CompanyContext = Depends(READ), db: Session = 
              summary="Aplicar o valor por aplicar (adiantamento) a mais documentos")
 def allocate(sid: str, data: AllocateIn, ctx: CompanyContext = Depends(_write_any), db: Session = Depends(get_db)):
     s = svc.allocate(db, ctx, get_in_company(db, Settlement, sid, ctx.company.id, "Liquidação"), data.allocations)
+    db.commit()
+    db.refresh(s)
+    return _settlement_out(s)
+
+
+@router.post("/settlements/{sid}/reverse", response_model=SettlementOut,
+             summary="Estornar recebimento ou pagamento (reabre os documentos e devolve o dinheiro à conta)")
+def reverse_settlement(sid: str, data: ReversalIn, ctx: CompanyContext = Depends(REVERSE), db: Session = Depends(get_db)):
+    s = svc.reverse_settlement(db, ctx, get_in_company(db, Settlement, sid, ctx.company.id, "Liquidação"),
+                               data.reason, data.reversal_date)
     db.commit()
     db.refresh(s)
     return _settlement_out(s)

@@ -70,7 +70,10 @@ class SettlementOut(ORMModel):
     allocated_amount: Decimal
     unapplied: Decimal
     status: str
-    allocations: list[AllocationOut]
+    allocations: list[AllocationOut]  # num estorno ficam como histórico
+    reversal_date: date | None
+    reversal_reason: str | None
+    reversed_by: str | None
 
 
 class PartyBalanceOut(BaseModel):
@@ -121,3 +124,36 @@ class ReminderOut(ORMModel):
     channel: str
     status: str
     notes: str | None
+
+
+# ---------- Extracto de conta ----------
+class StatementEntryOut(BaseModel):
+    date: date
+    doc_type: str
+    doc_number: str | None
+    source_id: str
+    description: str
+    due_date: date | None
+    debit: Decimal
+    credit: Decimal
+    balance: Decimal
+
+
+class StatementCurrencyOut(BaseModel):
+    currency: str
+    opening_balance: Decimal
+    total_debit: Decimal
+    total_credit: Decimal
+    closing_balance: Decimal
+    lines: list[StatementEntryOut]
+
+
+class AccountStatementOut(BaseModel):
+    kind: str
+    party_id: str
+    party_code: str
+    party_name: str
+    party_nif: str | None
+    date_from: date
+    date_to: date
+    currencies: list[StatementCurrencyOut]

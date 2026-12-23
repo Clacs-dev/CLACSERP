@@ -33,7 +33,9 @@ from app.services.series import allocate_number, ensure_series
 CENT = Decimal("0.01")
 ZERO = Decimal(0)
 CC_EVENTS = ("SalesInvoiceIssued", "SalesCreditNoteIssued", "PurchaseInvoiceValidated",
-             "PurchaseReturnConfirmed", "CustomerReceiptConfirmed", "SupplierPaymentExecuted")
+             "PurchaseReturnConfirmed", "CustomerReceiptConfirmed", "SupplierPaymentExecuted",
+             "CustomerReceiptReversed", "SupplierPaymentReversed")
+REVERSAL_OF = {"CustomerReceiptReversed": "CustomerReceiptConfirmed", "SupplierPaymentReversed": "SupplierPaymentExecuted"}
 
 
 def _event_date(p: dict) -> date:
@@ -181,6 +183,16 @@ def _auto_entry(db: Session, ctx: CompanyContext, event: DomainEvent, m: Account
         journal_id = m.treasury_journal_id or m.purchases_journal_id
         legs = [(m.suppliers_account_id, amount, ZERO), (_cash_bank(m, p.get("account_type")), ZERO, amount)]
         desc = f"Pagamento {ref}"
+    elif event.event_type == "CustomerReceiptReversed":
+        amount = money(p.get("amount", "0"))
+        journal_id = m.treasury_journal_id or m.sales_journal_id
+        legs = [(m.customers_account_id, amount, ZERO), (_cash_bank(m, p.get("account_type")), ZERO, amount)]
+        desc = f"Estorno do recebimento {ref}"
+    elif event.event_type == "SupplierPaymentReversed":
+        amount = money(p.get("amount", "0"))
+        journal_id = m.treasury_journal_id or m.purchases_journal_id
+        legs = [(_cash_bank(m, p.get("account_type")), amount, ZERO), (m.suppliers_account_id, ZERO, amount)]
+        desc = f"Estorno do pagamento {ref}"
     else:  # SalesInvoiceIssued
         retention = money(p.get("retention_total", "0"))
         journal_id = m.sales_journal_id
@@ -225,9 +237,13 @@ def sync(db: Session, ctx: CompanyContext) -> int:
     events = db.scalars(select(DomainEvent).where(
         DomainEvent.company_id == ctx.company.id, DomainEvent.event_type.in_(CC_EVENTS)).order_by(DomainEvent.created_at)).all()
     posted = 0
+    by_source = {(ev.event_type, ev.aggregate_id): ev.id for ev in events}
     for ev in events:
         if ev.id in done:
             continue
+        original = by_source.get((REVERSAL_OF.get(ev.event_type), ev.aggregate_id))
+        if original is not None and original not in done:
+            continue  # o estorno só se lança depois do original
         on = _event_date(ev.payload or {})
         period = db.scalar(select(AccountingPeriod).where(
             AccountingPeriod.company_id == ctx.company.id,
@@ -238,6 +254,7 @@ def sync(db: Session, ctx: CompanyContext) -> int:
         if entry is None:
             continue
         db.add(AccountingEventLog(company_id=ctx.company.id, event_id=ev.id, entry_id=entry.id, processed_at=utcnow()))
+        done.add(ev.id)
         posted += 1
     return posted
 

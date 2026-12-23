@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.deps import CompanyContext
 from app.core.errors import AppError
-from app.models import Company, OpenItem
+from app.models import Company, OpenItem, Settlement
 from app.models.archive import DocumentArchive, DocumentShare, DocumentShareRecipient
 from app.models.base import utcnow
 from app.services import email as email_svc
@@ -267,6 +267,8 @@ def validation_payload(db: Session, archive: DocumentArchive) -> dict:
         content = get_pdf(archive)
     except FileNotFoundError:
         pass
+    settlement = db.get(Settlement, archive.source_id) if archive.kind in ("receipt", "payment") else None
+    reversed_ = settlement is not None and settlement.status == "reversed"
     integrity = bool(content) and sha256_hex(content) == archive.sha256
     return {
         "emitente": company.legal_name if company else None,
@@ -282,6 +284,8 @@ def validation_payload(db: Session, archive: DocumentArchive) -> dict:
         "sha256": archive.sha256,
         "assinatura": archive.fiscal_hash,
         "integridade_ok": integrity,
+        "estornado": reversed_,
+        "data_estorno": settlement.reversal_date.isoformat() if reversed_ else None,
     }
 
 

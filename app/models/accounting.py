@@ -82,7 +82,7 @@ class JournalEntry(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     description: Mapped[str | None] = mapped_column(String(300))
     reference: Mapped[str | None] = mapped_column(String(60))
     status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False)  # draft|posted|cancelled
-    source_type: Mapped[str] = mapped_column(String(20), default="manual", nullable=False)
+    source_type: Mapped[str] = mapped_column(String(60), default="manual", nullable=False)  # ou o tipo do evento
     source_id: Mapped[str | None] = mapped_column(String(36), index=True)
     total_debit: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
     total_credit: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)

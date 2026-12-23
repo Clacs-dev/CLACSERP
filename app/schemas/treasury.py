@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from app.schemas.common import ORMModel
 
@@ -71,6 +71,8 @@ class MovementOut(ORMModel):
     reconciled_at: datetime | None
     cash_session_id: str | None
     match_id: str | None
+    reverses_id: str | None
+    reversed_by_id: str | None
 
 
 # ---------- Transferências ----------
@@ -96,12 +98,23 @@ class TransferOut(ORMModel):
     status: str
     reference: str | None
     notes: str | None
+    reversed_at: datetime | None
+    reversal_reason: str | None
 
 
 class PositionOut(BaseModel):
     currency: str
     accounts: int
     balance: Decimal
+
+
+class ReversalIn(BaseModel):
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=250)]
+    reversal_date: date | None = None
+
+
+class TransferReversalIn(ReversalIn):
+    refund_fee: bool = True  # falso: o banco não devolveu os encargos
 
 
 class ReasonIn(BaseModel):
@@ -189,7 +202,7 @@ class StatementOut(StatementSummary):
 
 
 class MatchIn(BaseModel):
-    line_ids: list[str] = Field(min_length=1, max_length=200)
+    line_ids: list[str] = Field(default=[], max_length=200)  # vazio: os movimentos anulam-se entre si
     movement_ids: list[str] = Field(min_length=1, max_length=200)
 
 

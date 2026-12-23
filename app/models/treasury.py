@@ -53,7 +53,7 @@ class TreasuryMovement(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base
     description: Mapped[str | None] = mapped_column(String(300))
     counterparty: Mapped[str | None] = mapped_column(String(200))
     reference: Mapped[str | None] = mapped_column(String(60))
-    source_type: Mapped[str] = mapped_column(String(20), default="manual", nullable=False)  # manual|settlement|transfer|cash_session|bank_statement
+    source_type: Mapped[str] = mapped_column(String(20), default="manual", nullable=False)  # manual|settlement|transfer|cash_session|bank_statement|reversal
     source_id: Mapped[str | None] = mapped_column(String(36), index=True)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     confirmed_by: Mapped[str | None] = mapped_column(String(36))
@@ -62,6 +62,9 @@ class TreasuryMovement(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base
         String(36), ForeignKey("treasury_cash_sessions.id", name="fk_treasury_movements_cash_session"), index=True)
     match_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("treasury_reconciliation_matches.id", name="fk_treasury_movements_match"), index=True)
+    # Estorno: o movimento inverso aponta para o original e vice-versa. Os dois contam no saldo.
+    reverses_id: Mapped[str | None] = mapped_column(String(36), index=True)
+    reversed_by_id: Mapped[str | None] = mapped_column(String(36))
 
 
 class TreasuryTransfer(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
@@ -76,10 +79,12 @@ class TreasuryTransfer(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base
     amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), nullable=False)
     fee: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
     transfer_date: Mapped[date] = mapped_column(Date, nullable=False)
-    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False)  # draft|executed|cancelled
+    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False)  # draft|executed|cancelled|reversed
     reference: Mapped[str | None] = mapped_column(String(60))
     notes: Mapped[str | None] = mapped_column(String(300))
     executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reversal_reason: Mapped[str | None] = mapped_column(String(300))
 
 
 class CashSession(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
@@ -160,4 +165,4 @@ class ReconciliationMatch(IdMixin, TimestampMixin, CompanyMixin, Base):
     statement_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("treasury_bank_statements.id", name="fk_treasury_matches_statement"),
         nullable=False, index=True)
-    method: Mapped[str] = mapped_column(String(20), nullable=False)  # reference|date_amount|manual|bank_origin
+    method: Mapped[str] = mapped_column(String(20), nullable=False)  # reference|date_amount|manual|bank_origin|netted

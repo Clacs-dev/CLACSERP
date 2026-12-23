@@ -111,7 +111,8 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 | Saldos por parceiro | `GET /accounts/balances?kind=receivable\|payable` |
 | Recebimentos (clientes) | `POST /accounts/receipts` |
 | Pagamentos (fornecedores) | `POST /accounts/payments` |
-| Liquidações | `GET /accounts/settlements`, `GET /accounts/settlements/{id}`, `POST .../allocate` |
+| Liquidações | `GET /accounts/settlements`, `GET /accounts/settlements/{id}`, `POST .../allocate`, `POST .../reverse` |
+| Extracto de conta | `GET /accounts/statement`, `GET /accounts/statement.pdf` |
 
 **Como funciona:**
 - Os **documentos em aberto** nascem dos eventos de facturação, consumidos na mesma transacção da emissão: as **facturas de venda** (FT/FR/ND) criam contas a **receber** do cliente (a nota de crédito NC entra com sinal negativo), e as **facturas de fornecedor validadas** criam contas a **pagar**.
@@ -125,7 +126,11 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 - `GET /accounts/aging?as_of=&kind=receivable` — **mapa de antiguidade de saldos** por parceiro, com escalões `não vencido / 1-30 / 31-60 / 61-90 / +90` dias, total, vencido, dias máximos e data mais antiga.
 - `POST /accounts/reminders/generate` — gera **lembretes de cobrança** (rascunho) para cada cliente com dívida vencida há pelo menos `min_days` dias; o nível (1/2/3) sobe com o atraso e não se duplicam lembretes em rascunho para a mesma data. `GET /accounts/reminders`, `.../sent` (marcar enviado), `.../cancel`. O envio efectivo (email/WhatsApp) fica para os conectores externos. Permissão `accounts.collections.write`.
 
-**Ainda não incluído (Fase 4b):** compensação nota de crédito ↔ factura e estorno de liquidações.
+**Estornos:** um recebimento ou pagamento confirmado não se apaga: estorna-se com motivo (`/settlements/{id}/reverse`, permissão `accounts.settlements.reverse`, por omissão só do administrador). Os documentos voltam a ficar em aberto, o dinheiro sai ou volta à conta de tesouraria com um movimento inverso, e a Contabilidade recebe o lançamento contrário no `sync`. O recibo mantém o número, aparece no SAF-T com estado `A` e a validação pública indica que foi estornado. Para corrigir, regista-se uma liquidação nova.
+
+**Extracto de conta:** documentos, liquidações e estornos por ordem de data, com saldo anterior e corrente, separado por moeda. O saldo já desconta os adiantamentos.
+
+**Ainda não incluído:** compensação nota de crédito ↔ factura.
 
 **Multimoeda — taxas de câmbio:**
 
@@ -164,6 +169,8 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 - Comissões e juros que só o banco conhece registam-se a partir da própria linha.
 - `validate` exige todas as linhas conferidas e compara o saldo do banco com o saldo reconciliado. Havendo diferença, só se encerra com justificação. O fecho emite `BankStatementReconciled`.
 - Numa conta que já tinha movimentos antes do primeiro extracto, marque primeiro os antigos como reconciliados (`/movements/{id}/reconcile`).
+
+**Estornos:** `/movements/{id}/reverse` e `/transfers/{id}/reverse` (permissão `treasury.movements.reverse`) lançam o movimento inverso, ligado ao original; os dois contam no saldo. Um movimento que veio de um recebimento, pagamento ou transferência estorna-se na origem. Na reconciliação, um engano e o seu estorno que o banco nunca viu conferem-se um com o outro (`matches` sem `line_ids`).
 
 **Ainda não incluído:** extractos em XLSX, contabilização automática de quebras, comissões e juros, e fluxo de caixa previsional.
 
