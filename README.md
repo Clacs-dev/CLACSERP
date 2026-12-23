@@ -128,6 +128,8 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 
 **Estornos:** um recebimento ou pagamento confirmado não se apaga: estorna-se com motivo (`/settlements/{id}/reverse`, permissão `accounts.settlements.reverse`, por omissão só do administrador). Os documentos voltam a ficar em aberto, o dinheiro sai ou volta à conta de tesouraria com um movimento inverso, e a Contabilidade recebe o lançamento contrário no `sync`. O recibo mantém o número, aparece no SAF-T com estado `A` e a validação pública indica que foi estornado. Para corrigir, regista-se uma liquidação nova.
 
+**Moeda:** uma liquidação só paga documentos da sua moeda e só entra ou sai de uma conta nessa moeda; as transferências também exigem contas da mesma moeda (`422`). Não há conversão automática. Sem `currency`, a liquidação assume a moeda base. A moeda de uma conta não se altera depois de haver movimentos.
+
 **Extracto de conta:** documentos, liquidações e estornos por ordem de data, com saldo anterior e corrente, separado por moeda. O saldo já desconta os adiantamentos.
 
 **Ainda não incluído:** compensação nota de crédito ↔ factura.

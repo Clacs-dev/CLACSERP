@@ -41,12 +41,19 @@ def _num(db, ctx, doc_type, year):
 # ---------------------------------------------------------------------------
 # Contas
 # ---------------------------------------------------------------------------
+def require_currency(expected: str, actual: str, message: str, field: str | None = None) -> None:
+    """Os valores não são convertidos: só se junta dinheiro da mesma moeda."""
+    if expected.upper() != actual.upper():
+        raise AppError("treasury.currency_mismatch", message, 422, field)
+
+
 def create_account(db: Session, ctx: CompanyContext, data) -> TreasuryAccount:
     ensure_unique_code(db, TreasuryAccount, ctx.company.id, data.code, "conta")
     account = TreasuryAccount(
         tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, created_by=ctx.user.id,
         current_balance=money(data.opening_balance or ZERO), **data.model_dump(),
     )
+    account.currency = account.currency.upper()
     db.add(account)
     db.flush()
     _log(db, ctx, "create", "treasury_account", account.id, {"code": account.code, "type": account.account_type})
@@ -61,6 +68,11 @@ def update_account(db: Session, ctx: CompanyContext, account: TreasuryAccount, d
     exclude = {"opening_balance", "opening_date"}
     if "requires_session" not in data.model_fields_set:
         exclude.add("requires_session")  # omitir o campo não pode desligar o controlo
+    exclude.add("currency")
+    if "currency" in data.model_fields_set and data.currency.upper() != account.currency.upper():
+        if db.scalar(select(TreasuryMovement.id).where(TreasuryMovement.account_id == account.id).limit(1)):
+            raise AppError("treasury.currency_locked", "A conta já tem movimentos: a moeda não se altera.", 409, "currency")
+        account.currency = data.currency.upper()
     for field, value in data.model_dump(exclude=exclude).items():
         setattr(account, field, value)
     account.updated_by = ctx.user.id
@@ -164,11 +176,17 @@ def reconcile_movement(db: Session, ctx: CompanyContext, mov: TreasuryMovement) 
 # ---------------------------------------------------------------------------
 # Transferências internas (inclui depósitos e levantamentos)
 # ---------------------------------------------------------------------------
+def _same_currency_transfer(src: TreasuryAccount, dst: TreasuryAccount) -> None:
+    require_currency(src.currency, dst.currency, f"A conta {src.code} é em {src.currency} e a {dst.code} em "
+                     f"{dst.currency}: a transferência não faz câmbio.", "dest_account_id")
+
+
 def create_transfer(db: Session, ctx: CompanyContext, data) -> TreasuryTransfer:
     src = _active_account(db, ctx, data.source_account_id, "source_account_id")
     dst = _active_account(db, ctx, data.dest_account_id, "dest_account_id")
     if src.id == dst.id:
         raise AppError("treasury.same_account", "A origem e o destino têm de ser diferentes.", 422, "dest_account_id")
+    _same_currency_transfer(src, dst)
     if data.amount <= 0:
         raise AppError("treasury.bad_amount", "O valor tem de ser superior a zero.", 422, "amount")
     transfer = TreasuryTransfer(
@@ -189,6 +207,7 @@ def execute_transfer(db: Session, ctx: CompanyContext, transfer: TreasuryTransfe
         raise AppError("treasury.transfer_state", "Só se executa uma transferência em rascunho.", 409)
     src = db.get(TreasuryAccount, transfer.source_account_id)
     dst = db.get(TreasuryAccount, transfer.dest_account_id)
+    _same_currency_transfer(src, dst)  # rascunhos antigos ou conta alterada entretanto
     ref = f"TRF {transfer.id[:8]}"
     _post(db, ctx, src, -1, transfer.amount + transfer.fee, "transfer", f"Transferência p/ {dst.code}", transfer.id, ref)
     _post(db, ctx, dst, 1, transfer.amount, "transfer", f"Transferência de {src.code}", transfer.id, ref)
@@ -291,7 +310,15 @@ def _post(db: Session, ctx: CompanyContext, account: TreasuryAccount, direction:
     return mov
 
 
-def post_settlement(db: Session, ctx: CompanyContext, account_id: str, kind: str, amount: Decimal,
+def settlement_account(db: Session, ctx: CompanyContext, account_id: str, currency: str) -> TreasuryAccount:
+    """Conta activa e na moeda da liquidação."""
+    account = _active_account(db, ctx, account_id)
+    require_currency(account.currency, currency,
+                     f"A conta {account.code} é em {account.currency} e a liquidação em {currency}.", "account_id")
+    return account
+
+
+def post_settlement(db: Session, ctx: CompanyContext, account_id: str, kind: str, amount: Decimal, currency: str,
                     counterparty: str | None, settlement_id: str, reference: str | None) -> TreasuryMovement | None:
     """Movimento de tesouraria de um recebimento (entra) ou pagamento (sai). Idempotente por liquidação."""
     exists = db.scalar(select(TreasuryMovement.id).where(
@@ -299,7 +326,7 @@ def post_settlement(db: Session, ctx: CompanyContext, account_id: str, kind: str
         TreasuryMovement.source_id == settlement_id))
     if exists:
         return None
-    account = _active_account(db, ctx, account_id)
+    account = settlement_account(db, ctx, account_id, currency)
     direction = 1 if kind == "receipt" else -1
     category = "receipt" if kind == "receipt" else "payment"
     return _post(db, ctx, account, direction, amount, category,

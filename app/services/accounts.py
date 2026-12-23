@@ -141,6 +141,14 @@ def _party(db: Session, ctx: CompanyContext, kind: str, party_id: str):
     return "supplier", party.legal_name, party.status
 
 
+def _check_currency(settlement: Settlement, item: OpenItem) -> None:
+    """As alocações não são convertidas: documento e liquidação têm de estar na mesma moeda."""
+    if item.currency.upper() != settlement.currency.upper():
+        raise AppError("accounts.currency_mismatch",
+                       f"O documento {item.source_doc_number} é em {item.currency} e a liquidação em "
+                       f"{settlement.currency}.", 422, "allocations")
+
+
 def create_settlement(db: Session, ctx: CompanyContext, kind: str, data) -> Settlement:
     if data.amount is None or data.amount <= 0:
         raise AppError("accounts.bad_amount", "O valor tem de ser superior a zero.", 422, "amount")
@@ -153,12 +161,14 @@ def create_settlement(db: Session, ctx: CompanyContext, kind: str, data) -> Sett
     settlement = Settlement(
         tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, kind=kind, party_type=party_type,
         party_id=data.party_id, party_name=party_name, settlement_date=data.settlement_date or today(),
-        method=data.method, reference=data.reference, currency=data.currency or ctx.company.base_currency,
+        method=data.method, reference=data.reference, currency=(data.currency or ctx.company.base_currency).upper(),
         amount=money(data.amount), allocated_amount=ZERO,
         status="pending_approval" if need_approval else "confirmed",
         treasury_account_id=getattr(data, "account_id", None), submitted_by=ctx.user.id,
         notes=data.notes, created_by=ctx.user.id,
     )
+    if settlement.treasury_account_id:  # já aqui, para um pagamento pendente não falhar só na aprovação
+        treasury.settlement_account(db, ctx, settlement.treasury_account_id, settlement.currency)
     db.add(settlement)
     db.flush()
     # Valida sempre as alocações; só as aplica aos documentos se não ficar pendente de aprovação.
@@ -181,7 +191,7 @@ def _finalize_settlement(db: Session, ctx: CompanyContext, settlement: Settlemen
     account_type = None
     if settlement.treasury_account_id:
         treasury.post_settlement(db, ctx, settlement.treasury_account_id, settlement.kind, settlement.amount,
-                                 settlement.party_name, settlement.id, settlement.reference or settlement.doc_number)
+                                 settlement.currency, settlement.party_name, settlement.id, settlement.reference or settlement.doc_number)
         acc = db.get(TreasuryAccount, settlement.treasury_account_id)
         account_type = acc.account_type if acc else None
     events.emit(db, ctx.company, "CustomerReceiptConfirmed" if settlement.kind == "receipt" else "SupplierPaymentExecuted",
@@ -216,6 +226,7 @@ def approve_payment(db: Session, ctx: CompanyContext, settlement: Settlement) ->
         item = db.get(OpenItem, alloc.open_item_id)
         if item is None or item.kind != want_kind:
             raise AppError("accounts.wrong_kind", "Documento incompatível.", 422)
+        _check_currency(settlement, item)
         balance = item.original_amount - item.settled_amount
         if alloc.amount > balance:
             raise AppError("accounts.over_allocation",
@@ -285,6 +296,7 @@ def _apply(db: Session, ctx: CompanyContext, settlement: Settlement, allocations
             raise AppError("accounts.wrong_kind", "O documento não é compatível com esta liquidação.", 422, "allocations")
         if item.party_id != settlement.party_id:
             raise AppError("accounts.wrong_party", "O documento é de outro parceiro.", 422, "allocations")
+        _check_currency(settlement, item)
         balance = item.original_amount - item.settled_amount
         if a.amount > balance:
             raise AppError("accounts.over_allocation",
