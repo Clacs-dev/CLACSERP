@@ -205,6 +205,38 @@ def build_payslip_pdf(company: Company, run, slip, employee) -> bytes:
     return buf.getvalue()
 
 
+def build_quotation_request_pdf(company: Company, request) -> bytes:
+    """Pedido de cotação para enviar a fornecedores. Não mostra os outros convidados nem os pesos da comparação."""
+    head = [Paragraph("Pedido de cotação", TITLE), Paragraph(f"<b>{request.doc_number or 'RASCUNHO'}</b>", RIGHT),
+            Paragraph(f"Data: {request.request_date:%d/%m/%Y}", RIGHT),
+            Paragraph(f"<b>Responder até: {request.deadline:%d/%m/%Y}</b>", RIGHT)]
+    top = Table([[_emit_block(company), head]], colWidths=[10.0 * 28.35, 6.8 * 28.35])
+    top.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    story = [top, Spacer(1, 8)]
+    contact = " · ".join(p for p in (company.email, company.phone) if p)
+    if contact:
+        story.append(Paragraph(f"Contacto: {escape(contact)}", SMALL))
+    if request.delivery_location:
+        story.append(Paragraph(f"Local de entrega: {escape(request.delivery_location)}", NORMAL))
+    story.append(Spacer(1, 8))
+    rows = [[Paragraph(h, CELLHR if h == "Quantidade" else CELLH) for h in ("#", "Código", "Descrição", "Especificação", "Quantidade")]]
+    for ln in request.lines:
+        rows.append([Paragraph(str(ln.line_no), CELL), Paragraph(escape(ln.item_code), CELL), Paragraph(escape(ln.description), CELL),
+                     Paragraph(escape(ln.specification or ""), CELL), Paragraph(f"{ln.quantity.normalize():f}", CELLR)])
+    table = Table(rows, repeatRows=1, colWidths=[w * 28.35 for w in (0.9, 2.6, 5.6, 5.4, 2.5)])
+    table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), ACCENT), ("GRID", (0, 0), (-1, -1), 0.4, BORDER),
+                               ("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    story += [table, Spacer(1, 10)]
+    if request.terms:
+        story += [Paragraph("<b>Condições</b>", NORMAL), Paragraph(escape(request.terms).replace("\n", "<br/>"), NORMAL), Spacer(1, 8)]
+    story.append(Paragraph("Na proposta, indique preço unitário sem imposto, moeda, prazo de entrega, garantia, "
+                           "condições de pagamento e validade.", SMALL))
+    buf = io.BytesIO()
+    SimpleDocTemplate(buf, pagesize=A4, topMargin=1.6 * 28.35, bottomMargin=1.4 * 28.35, leftMargin=1.8 * 28.35,
+                      rightMargin=1.8 * 28.35, title="Pedido de cotação").build(story)
+    return buf.getvalue()
+
+
 def build_statement_pdf(company: Company, data: dict) -> bytes:
     """Extracto de conta corrente (documento informativo, sem valor fiscal)."""
     receivable = data["kind"] == "receivable"

@@ -1,9 +1,12 @@
+from datetime import date
+
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import CompanyContext, require_permission
+from app.core.errors import AppError
 from app.models import (
     GoodsReceipt,
     PurchaseInvoice,
@@ -13,16 +16,26 @@ from app.models import (
     QuotationRequest,
     Requisition,
     Supplier,
+    SupplierBankAccount,
+    SupplierContact,
+    SupplierEvaluation,
 )
 from app.schemas.common import Page
 from app.schemas.purchasing import (
+    BankAccountIn,
+    BankAccountOut,
+    ContactIn,
+    ContactOut,
     DecisionIn,
+    EvaluationIn,
+    EvaluationOut,
     InvoiceIn,
     InvoiceOut,
     OrderIn,
     OrderOut,
     QuotationComparisonOut,
     QuotationDeclineIn,
+    QuotationEmailIn,
     QuotationIn,
     QuotationInviteIn,
     QuotationOrderIn,
@@ -41,16 +54,19 @@ from app.schemas.purchasing import (
     ReturnOut,
     SupplierIn,
     SupplierOut,
+    SupplierPerformanceOut,
 )
 from app.services import purchasing as svc
+from app.services import fiscal_print, replenishment
 from app.services import quotations as quo
-from app.services import replenishment
+from app.services import suppliers as sup_svc
 from app.services.lookup import get_in_company
 
 router = APIRouter(prefix="/purchasing", tags=["Compras"])
 
 READ = require_permission("purchasing.read")
 SUP = require_permission("purchasing.suppliers.write")
+BANK = require_permission("purchasing.suppliers.bank")
 REQW = require_permission("purchasing.requisitions.write")
 QUO = require_permission("purchasing.quotations.write")
 ORD = require_permission("purchasing.orders.write")
@@ -103,6 +119,86 @@ def get_supplier(supplier_id: str, ctx: CompanyContext = Depends(READ), db: Sess
 def update_supplier(supplier_id: str, data: SupplierIn, ctx: CompanyContext = Depends(SUP), db: Session = Depends(get_db)):
     supplier = get_in_company(db, Supplier, supplier_id, ctx.company.id, "Fornecedor")
     return _commit(db, svc.update_supplier(db, ctx, supplier, data))
+
+
+def _sup(db, ctx, supplier_id) -> Supplier:
+    return get_in_company(db, Supplier, supplier_id, ctx.company.id, "Fornecedor")
+
+
+def _sup_record(db, ctx, model, supplier_id, record_id, label):
+    record = get_in_company(db, model, record_id, ctx.company.id, label)
+    if record.supplier_id != supplier_id:
+        raise AppError(f"{model.__tablename__}.not_found", f"{label} não encontrado(a).", 404)
+    return record
+
+
+@router.get("/suppliers/{supplier_id}/contacts", response_model=list[ContactOut], summary="Listar contactos do fornecedor")
+def list_contacts(supplier_id: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return sup_svc.records_of(db, SupplierContact, _sup(db, ctx, supplier_id))
+
+
+@router.post("/suppliers/{supplier_id}/contacts", response_model=ContactOut, status_code=status.HTTP_201_CREATED,
+             summary="Acrescentar contacto")
+def create_contact(supplier_id: str, data: ContactIn, ctx: CompanyContext = Depends(SUP), db: Session = Depends(get_db)):
+    return _commit(db, sup_svc.save_contact(db, ctx, _sup(db, ctx, supplier_id), None, data))
+
+
+@router.put("/suppliers/{supplier_id}/contacts/{cid}", response_model=ContactOut, summary="Editar contacto")
+def update_contact(supplier_id: str, cid: str, data: ContactIn, ctx: CompanyContext = Depends(SUP), db: Session = Depends(get_db)):
+    contact = _sup_record(db, ctx, SupplierContact, supplier_id, cid, "Contacto")
+    return _commit(db, sup_svc.save_contact(db, ctx, _sup(db, ctx, supplier_id), contact, data))
+
+
+@router.delete("/suppliers/{supplier_id}/contacts/{cid}", status_code=status.HTTP_204_NO_CONTENT, summary="Apagar contacto")
+def delete_contact(supplier_id: str, cid: str, ctx: CompanyContext = Depends(SUP), db: Session = Depends(get_db)):
+    contact = _sup_record(db, ctx, SupplierContact, supplier_id, cid, "Contacto")
+    sup_svc.remove(db, ctx, "supplier_contact", _sup(db, ctx, supplier_id), contact)
+    db.commit()
+
+
+@router.get("/suppliers/{supplier_id}/bank-accounts", response_model=list[BankAccountOut],
+            summary="Listar contas bancárias do fornecedor")
+def list_bank_accounts(supplier_id: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return sup_svc.records_of(db, SupplierBankAccount, _sup(db, ctx, supplier_id))
+
+
+@router.post("/suppliers/{supplier_id}/bank-accounts", response_model=BankAccountOut, status_code=status.HTTP_201_CREATED,
+             summary="Acrescentar conta bancária (valida o IBAN)")
+def create_bank_account(supplier_id: str, data: BankAccountIn, ctx: CompanyContext = Depends(BANK), db: Session = Depends(get_db)):
+    return _commit(db, sup_svc.save_bank_account(db, ctx, _sup(db, ctx, supplier_id), None, data))
+
+
+@router.put("/suppliers/{supplier_id}/bank-accounts/{bid}", response_model=BankAccountOut, summary="Editar conta bancária")
+def update_bank_account(supplier_id: str, bid: str, data: BankAccountIn, ctx: CompanyContext = Depends(BANK),
+                        db: Session = Depends(get_db)):
+    account = _sup_record(db, ctx, SupplierBankAccount, supplier_id, bid, "Conta bancária")
+    return _commit(db, sup_svc.save_bank_account(db, ctx, _sup(db, ctx, supplier_id), account, data))
+
+
+@router.delete("/suppliers/{supplier_id}/bank-accounts/{bid}", status_code=status.HTTP_204_NO_CONTENT,
+               summary="Apagar conta bancária")
+def delete_bank_account(supplier_id: str, bid: str, ctx: CompanyContext = Depends(BANK), db: Session = Depends(get_db)):
+    account = _sup_record(db, ctx, SupplierBankAccount, supplier_id, bid, "Conta bancária")
+    sup_svc.remove(db, ctx, "supplier_bank_account", _sup(db, ctx, supplier_id), account)
+    db.commit()
+
+
+@router.get("/suppliers/{supplier_id}/performance", response_model=SupplierPerformanceOut,
+            summary="Desempenho do fornecedor: prazos, devoluções e respostas a cotações")
+def supplier_performance(supplier_id: str, date_from: date | None = None, date_to: date | None = None,
+                         ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return sup_svc.performance(db, ctx, _sup(db, ctx, supplier_id), date_from, date_to)
+
+
+@router.get("/suppliers/{supplier_id}/evaluations", response_model=list[EvaluationOut], summary="Listar avaliações do fornecedor")
+def list_evaluations(supplier_id: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return sup_svc.records_of(db, SupplierEvaluation, _sup(db, ctx, supplier_id))
+
+
+@router.post("/suppliers/{supplier_id}/evaluations", response_model=EvaluationOut, status_code=status.HTTP_201_CREATED,
+             summary="Avaliar o fornecedor num período")
+def create_evaluation(supplier_id: str, data: EvaluationIn, ctx: CompanyContext = Depends(SUP), db: Session = Depends(get_db)):
+    return _commit(db, sup_svc.evaluate(db, ctx, _sup(db, ctx, supplier_id), data))
 
 
 # ---------------------------------------------------------------------------
@@ -197,6 +293,19 @@ def get_quotation_request(qid: str, ctx: CompanyContext = Depends(READ), db: Ses
              summary="Numerar o pedido e abri-lo a propostas (idempotente)")
 def send_quotation_request(qid: str, ctx: CompanyContext = Depends(QUO), db: Session = Depends(get_db)):
     return _commit(db, quo.send_request(db, ctx, _rfq(db, ctx, qid)))
+
+
+@router.get("/quotation-requests/{qid}/pdf", summary="Pedido de cotação em PDF (sem os outros convidados)")
+def quotation_request_pdf(qid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    pdf = fiscal_print.build_quotation_request_pdf(ctx.company, _rfq(db, ctx, qid))
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": 'inline; filename="pedido-cotacao.pdf"'})
+
+
+@router.post("/quotation-requests/{qid}/email", response_model=QuotationRequestOut,
+             summary="Enviar o pedido por email aos fornecedores convidados")
+def email_quotation_request(qid: str, data: QuotationEmailIn, ctx: CompanyContext = Depends(QUO), db: Session = Depends(get_db)):
+    return _commit(db, quo.email_request(db, ctx, _rfq(db, ctx, qid), data.supplier_ids))
 
 
 @router.post("/quotation-requests/{qid}/suppliers", response_model=QuotationRequestOut, summary="Convidar mais um fornecedor")

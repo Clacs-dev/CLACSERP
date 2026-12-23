@@ -11,7 +11,7 @@ from app.core.clock import today
 from app.core.database import get_db
 from app.core.deps import CompanyContext, get_company_context, require_permission
 from app.core.errors import AppError
-from app.models import CollectionReminder, Compensation, OpenItem, Settlement
+from app.models import CollectionReminder, Compensation, OpenItem, PaymentPromise, Settlement
 from app.schemas.accounts import (
     AccountStatementOut,
     AgingRowOut,
@@ -21,15 +21,17 @@ from app.schemas.accounts import (
     CompensationOut,
     OpenItemOut,
     PartyBalanceOut,
+    PromiseIn,
+    PromiseOut,
     ReminderGenerateIn,
     ReminderOut,
     SettlementIn,
     SettlementOut,
 )
 from app.schemas.common import Page
-from app.schemas.treasury import RejectionIn, ReversalIn
+from app.schemas.treasury import ReasonIn, RejectionIn, ReversalIn
 from app.services import accounts as svc
-from app.services import compensations, fiscal_print, statements
+from app.services import compensations, fiscal_print, promises, statements
 from app.services.lookup import get_in_company
 
 router = APIRouter(prefix="/accounts", tags=["Contas Correntes"])
@@ -328,3 +330,33 @@ def reverse_compensation(cid: str, data: ReversalIn, ctx: CompanyContext = Depen
     db.commit()
     db.refresh(comp)
     return comp
+
+
+# ---------------------------------------------------------------------------
+# Promessas de pagamento
+# ---------------------------------------------------------------------------
+@router.get("/promises", response_model=Page[PromiseOut], summary="Listar promessas de pagamento")
+def list_promises(
+    customer_id: str | None = None, open_item_id: str | None = None,
+    status_: Literal["pending", "kept", "broken", "cancelled"] | None = Query(None, alias="status"),
+    page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
+    ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
+):
+    rows = [r for r in promises.states(db, ctx.company.id, customer_id, open_item_id)
+            if status_ is None or r["status"] == status_]
+    return Page(items=[promises.out(r) for r in rows[(page - 1) * size:page * size]], total=len(rows), page=page, size=size)
+
+
+@router.post("/promises", response_model=PromiseOut, status_code=status.HTTP_201_CREATED,
+             summary="Registar a promessa de pagamento de um cliente sobre uma factura")
+def create_promise(data: PromiseIn, ctx: CompanyContext = Depends(COLLECTIONS), db: Session = Depends(get_db)):
+    promise = promises.create(db, ctx, data)
+    db.commit()
+    return promises.one(db, promise)
+
+
+@router.post("/promises/{pid}/cancel", response_model=PromiseOut, summary="Anular uma promessa de pagamento")
+def cancel_promise(pid: str, data: ReasonIn, ctx: CompanyContext = Depends(COLLECTIONS), db: Session = Depends(get_db)):
+    promise = promises.cancel(db, ctx, get_in_company(db, PaymentPromise, pid, ctx.company.id, "Promessa"), data.reason)
+    db.commit()
+    return promises.one(db, promise)

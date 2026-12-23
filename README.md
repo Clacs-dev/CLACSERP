@@ -105,6 +105,9 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 | Fornecedores | `GET/POST /purchasing/suppliers`, `GET/PATCH /purchasing/suppliers/{id}` |
 | Requisições | `GET/POST /purchasing/requisitions`, `POST .../submit`, `.../decision` |
 | Pedidos de cotação | `GET/POST /purchasing/quotation-requests`, `POST .../send`, `.../suppliers`, `.../decline`, `.../quotations`, `GET .../comparison`, `POST .../order`, `.../close`, `.../cancel` |
+| Pedido em PDF e por email | `GET /purchasing/quotation-requests/{id}/pdf`, `POST .../email` |
+| Contactos e contas bancárias | `GET/POST /purchasing/suppliers/{id}/contacts`, `.../bank-accounts`, `PUT/DELETE .../{id}` |
+| Avaliação de fornecedores | `GET /purchasing/suppliers/{id}/performance`, `GET/POST .../evaluations` |
 | Propostas | `PUT /purchasing/quotations/{id}`, `POST .../scores`, `.../select` |
 | Encomendas | `GET/POST /purchasing/orders`, `GET /orders/{id}`, `POST .../issue`, `.../cancel` |
 | Recepções | `POST /purchasing/orders/{id}/receipts`, `GET /purchasing/receipts`, `POST .../confirm`, `.../cancel` |
@@ -122,11 +125,15 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 
 **Cotações:** o pedido copia as linhas da requisição aprovada (ou recebe linhas próprias), abre-se aos fornecedores convidados e recebe uma proposta por fornecedor. A comparação é ponderada (preço 50, prazo 15, garantia 10, qualidade 10, conformidade 10, histórico 5 por omissão; os pesos definem-se em cada pedido e somam 100), feita na moeda base e sem imposto. Preço, prazo e garantia pontuam-se automaticamente; os outros critérios são dados pelo comprador (0-100). Propostas incompletas ou caducadas não podem ser seleccionadas, e escolher outra que não a recomendada **exige justificação**. A encomenda nasce em rascunho com os preços da proposta.
 
+**Pedido por email:** `POST /purchasing/quotation-requests/{id}/email` envia o pedido, em PDF, aos convidados que ainda não o receberam nem responderam; com `supplier_ids` reenvia a quem se indicar. Só sai quando se chama: `.../send` continua a apenas numerar e abrir o pedido. Vai para os contactos com `receives_quotations` ou, sem nenhum, para o email do fornecedor, um email para cada um e sem mostrar os outros convidados. As respostas vão para o email da empresa. Precisa do SMTP configurado. `emailed_at` diz que foi entregue para envio, não que foi recebido.
+
+**Dados bancários do fornecedor:** o IBAN é conferido pelos dígitos de controlo. Criar, mudar ou apagar exige a permissão própria `purchasing.suppliers.bank` (por omissão, do financeiro e não do comprador) e fica na auditoria com o valor antigo e o novo.
+
+**Avaliação:** `performance` calcula, dos documentos, o prazo (recepções até à data prevista) e a qualidade (quantidade não devolvida). Em `evaluations` regista-se a nota do período, de 0 a 100: o que se omitir em prazo e qualidade vem do cálculo, e a nota final é a média simples dos critérios dados. A última avaliação preenche o critério «histórico» das propostas novas; o comprador pode mudá-lo.
+
 **Devoluções a fornecedor:** `GET/POST /purchasing/returns`, `.../confirm`, `.../cancel`. Confirmar a devolução **dá saída do stock** (ao custo médio, bloqueando se não houver existências) e emite `PurchaseReturnConfirmed`, que: nas Contas Correntes cria um documento em aberto **negativo** (reduz o que se deve ao fornecedor) e na Contabilidade lança o **reverso da compra** (debita Fornecedores, credita Compras e IVA dedutível).
 
 **Devoluções de cliente:** são tratadas pela **nota de crédito de venda** (`NC`) do módulo de Vendas — repõe o stock e reduz a conta a receber via `SalesCreditNoteIssued`.
-
-**Ainda não incluído (Fase 3b):** avaliação de fornecedores e dados bancários/contactos do fornecedor.
 
 ### Fase 4 — Contas Correntes
 
@@ -138,6 +145,7 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 | Pagamentos (fornecedores) | `POST /accounts/payments` |
 | Liquidações | `GET /accounts/settlements`, `GET /accounts/settlements/{id}`, `POST .../allocate`, `POST .../reverse` |
 | Compensações | `GET/POST /accounts/compensations`, `GET .../{id}`, `POST .../{id}/reverse` |
+| Promessas de pagamento | `GET/POST /accounts/promises`, `POST .../{id}/cancel` |
 | Extracto de conta | `GET /accounts/statement`, `GET /accounts/statement.pdf` |
 
 **Como funciona:**
@@ -151,6 +159,8 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 **Cobranças (§5.6):**
 - `GET /accounts/aging?as_of=&kind=receivable` — **mapa de antiguidade de saldos** por parceiro, com escalões `não vencido / 1-30 / 31-60 / 61-90 / +90` dias, total, vencido, dias máximos e data mais antiga.
 - `POST /accounts/reminders/generate` — gera **lembretes de cobrança** (rascunho) para cada cliente com dívida vencida há pelo menos `min_days` dias; o nível (1/2/3) sobe com o atraso e não se duplicam lembretes em rascunho para a mesma data. `GET /accounts/reminders`, `.../sent` (marcar enviado), `.../cancel`. O envio efectivo (email/WhatsApp) fica para os conectores externos. Permissão `accounts.collections.write`.
+
+**Promessas de pagamento:** `POST /accounts/promises` regista a data e o valor que o cliente prometeu para uma factura; várias promessas são prestações. O estado não se marca à mão: sai do que a factura recebeu desde então (`pending`, `kept`, `broken`, `cancelled`). Permissão `accounts.collections.write`.
 
 **Estornos:** um recebimento ou pagamento confirmado não se apaga: estorna-se com motivo (`/settlements/{id}/reverse`, permissão `accounts.settlements.reverse`, por omissão só do administrador). Os documentos voltam a ficar em aberto, o dinheiro sai ou volta à conta de tesouraria com um movimento inverso, e a Contabilidade recebe o lançamento contrário no `sync`. O recibo mantém o número, aparece no SAF-T com estado `A` e a validação pública indica que foi estornado. Para corrigir, regista-se uma liquidação nova.
 
@@ -179,6 +189,7 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 |---|---|
 | Contas (bancos e caixas) | `GET/POST /treasury/accounts`, `GET/PATCH /treasury/accounts/{id}` |
 | Posição de liquidez | `GET /treasury/position` (por moeda) |
+| Previsão de caixa | `GET /treasury/forecast`, `GET/POST /treasury/forecast/items`, `DELETE .../{id}` |
 | Movimentos | `GET/POST /treasury/movements`, `POST .../confirm`, `.../reconcile`, `.../cancel` |
 | Transferências internas | `GET/POST /treasury/transfers`, `POST .../execute`, `.../cancel` |
 | Sessões de caixa | `GET/POST /treasury/cash-sessions`, `POST .../reinforce`, `.../withdraw`, `.../count`, `.../resume`, `.../close` |
@@ -192,7 +203,7 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 
 **Sessões de caixa:** abre-se com o fundo contado, que tem de coincidir com o saldo da caixa. Durante a sessão fazem-se reforços (`reinforce`) e sangrias (`withdraw`). `count` regista o dinheiro contado, por valor total ou por notas e moedas, e **suspende os movimentos** até fechar ou desistir (`resume`). Ao fechar, uma diferença exige justificação e gera o movimento que acerta a caixa. Com `requires_session` activo na conta, a caixa só aceita movimentos com sessão aberta; por omissão está desligado.
 
-**Reconciliação bancária:** importa-se o extracto em **CSV** (colunas Data e Valor, ou Débito e Crédito) ou **OFX**, em `multipart/form-data`. Se o ficheiro não trouxer o saldo final, indica-se em `closing_balance`. São recusados ficheiros repetidos, períodos sobrepostos e saldos que não continuam o extracto anterior.
+**Reconciliação bancária:** importa-se o extracto em **Excel** (`.xlsx`) ou **CSV** (colunas Data e Valor, ou Débito e Crédito) ou em **OFX**, em `multipart/form-data`. Se o ficheiro não trouxer o saldo final, indica-se em `closing_balance`. São recusados ficheiros repetidos, períodos sobrepostos e saldos que não continuam o extracto anterior.
 - `auto-match` liga por valor e referência e depois por valor e data (tolerância de 3 dias, ajustável). Havendo mais de uma hipótese, não escolhe: fica para conferir à mão. À mão podem juntar-se várias linhas e movimentos, desde que a soma seja igual.
 - Comissões e juros que só o banco conhece registam-se a partir da própria linha.
 - `validate` exige todas as linhas conferidas e compara o saldo do banco com o saldo reconciliado. Havendo diferença, só se encerra com justificação. O fecho emite `BankStatementReconciled`.
@@ -200,7 +211,14 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 
 **Estornos:** `/movements/{id}/reverse` e `/transfers/{id}/reverse` (permissão `treasury.movements.reverse`) lançam o movimento inverso, ligado ao original; os dois contam no saldo. Um movimento que veio de um recebimento, pagamento ou transferência estorna-se na origem. Na reconciliação, um engano e o seu estorno que o banco nunca viu conferem-se um com o outro (`matches` sem `line_ids`).
 
-**Ainda não incluído:** extractos em XLSX, contabilização automática de quebras, comissões e juros, e fluxo de caixa previsional.
+**Previsão de caixa:** `GET /treasury/forecast?days=90&period=week` parte do saldo actual e soma, por moeda, o que deve entrar e sair:
+- facturas de clientes no vencimento ou na data prometida; de fornecedores no vencimento (as vencidas contam como a pagar hoje);
+- movimentos em rascunho, adiantamentos à espera de aprovação e as previsões registadas à mão em `/forecast/items` (salários, rendas, impostos), únicas ou mensais;
+- com `include_orders=true`, também as encomendas por facturar.
+
+A dívida vencida de clientes sem promessa **não entra no saldo**: aparece em `overdue_receivables`. `first_negative_date` é o primeiro dia em que o dinheiro não chega. As previsões à mão não se apagam sozinhas quando a despesa é paga: uma previsão única para hoje, já paga, conta duas vezes até ser apagada.
+
+**Ainda não incluído:** contabilização automática de quebras, comissões e juros.
 
 ### Fase 6 — Contabilidade (módulo de evolução)
 

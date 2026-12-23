@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, EmailStr, Field, model_validator
 
 from app.schemas.common import ORMModel
 from app.schemas.lots import LotIn, LotOut
@@ -41,6 +41,89 @@ class SupplierOut(ORMModel):
     payment_terms_days: int
     currency: str
     status: str
+
+
+class ContactIn(BaseModel):
+    name: str = Field(min_length=2, max_length=200)
+    role: str | None = Field(default=None, max_length=100)
+    email: EmailStr | None = Field(default=None, max_length=200)
+    phone: str | None = Field(default=None, max_length=50)
+    is_primary: bool = False
+    receives_quotations: bool = Field(default=False, description="Recebe por email os pedidos de cotação")
+
+
+class ContactOut(ORMModel):
+    id: str
+    name: str
+    role: str | None
+    email: str | None
+    phone: str | None
+    is_primary: bool
+    receives_quotations: bool
+
+
+class BankAccountIn(BaseModel):
+    bank_name: str = Field(min_length=2, max_length=100)
+    holder: str | None = Field(default=None, max_length=200, description="Titular")
+    iban: str | None = Field(default=None, max_length=50)
+    account_number: str | None = Field(default=None, max_length=50)
+    swift: str | None = Field(default=None, min_length=8, max_length=11)
+    currency: str | None = Field(default=None, min_length=3, max_length=3, description="Omitido: a do fornecedor")
+    is_primary: bool = False
+
+
+class BankAccountOut(ORMModel):
+    id: str
+    bank_name: str
+    holder: str | None
+    iban: str | None
+    account_number: str | None
+    swift: str | None
+    currency: str
+    is_primary: bool
+    updated_at: datetime
+
+
+Score = Annotated[Decimal, Field(ge=0, le=100, max_digits=5, decimal_places=2)]
+
+
+class EvaluationIn(BaseModel):
+    period_start: date | None = Field(default=None, description="Por omissão, 1 de Janeiro")
+    period_end: date | None = Field(default=None, description="Por omissão, hoje")
+    delivery_score: Score | None = Field(default=None, description="Prazo; omitido: calculado das recepções")
+    quality_score: Score | None = Field(default=None, description="Qualidade; omitido: calculado das devoluções")
+    price_score: Score | None = None
+    service_score: Score | None = None
+    comments: str | None = Field(default=None, max_length=1000)
+
+
+class EvaluationOut(ORMModel):
+    id: str
+    period_start: date
+    period_end: date
+    delivery_score: Decimal | None
+    quality_score: Decimal | None
+    price_score: Decimal | None
+    service_score: Decimal | None
+    score: Decimal
+    comments: str | None
+    created_at: datetime
+
+
+class SupplierPerformanceOut(BaseModel):
+    supplier_id: str
+    date_from: date
+    date_to: date
+    receipts: int
+    receipts_on_time: int
+    receipts_late: int
+    average_days_late: Decimal
+    quantity_received: Decimal
+    quantity_returned: Decimal
+    quotations_invited: int
+    quotations_answered: int
+    delivery_score: Decimal | None
+    quality_score: Decimal | None
 
 
 # ---------- Requisições ----------
@@ -156,6 +239,12 @@ class QuotationRequestLineOut(ORMModel):
 class QuotationSupplierOut(ORMModel):
     supplier_id: str
     status: str
+    emailed_to: str | None
+    emailed_at: datetime | None
+
+
+class QuotationEmailIn(BaseModel):
+    supplier_ids: list[str] | None = Field(default=None, description="Omitido: os convidados que ainda não receberam nem responderam")
 
 
 class QuotationRequestOut(ORMModel):

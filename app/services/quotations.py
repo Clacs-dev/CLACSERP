@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.clock import today
+from app.core.config import get_settings
 from app.core.deps import CompanyContext
 from app.core.errors import AppError
 from app.models import (
@@ -28,7 +29,8 @@ from app.models import (
 )
 from app.models.base import utcnow
 from app.schemas.purchasing import OrderIn, OrderLineIn
-from app.services import exchange
+from app.services import email as email_svc
+from app.services import exchange, fiscal_print, suppliers
 from app.services import purchasing as purchasing_svc
 from app.services.lookup import get_in_company
 from app.services.purchasing import (
@@ -126,6 +128,41 @@ def invite_supplier(db: Session, ctx: CompanyContext, request: QuotationRequest,
     return request
 
 
+def email_request(db: Session, ctx: CompanyContext, request: QuotationRequest, supplier_ids: list[str] | None) -> QuotationRequest:
+    """Envia o pedido, em PDF, aos convidados. Cada um recebe o seu email, sem ver quem mais foi convidado."""
+    _require_open(request)
+    if supplier_ids is None:
+        targets = [s for s in request.suppliers if s.status == "invited" and s.emailed_at is None]
+    else:
+        targets = [_invitation(request, sid) for sid in dict.fromkeys(supplier_ids)]
+    if not targets:
+        raise AppError("purchasing.rfq_nobody_to_email", "Todos os convidados já receberam o pedido ou já responderam.", 409)
+    if not get_settings().smtp_configured:
+        raise AppError("email.not_configured", "O envio de email não está configurado no servidor.", 409)
+    addresses, missing = {}, []
+    for target in targets:
+        supplier = db.get(Supplier, target.supplier_id)
+        addresses[target.id] = suppliers.quotation_emails(db, supplier)
+        if not addresses[target.id]:
+            missing.append(supplier.code)
+    if missing:
+        raise AppError("purchasing.rfq_no_email", f"Sem email: {', '.join(missing)}. Registe-o no fornecedor.", 422, "supplier_ids")
+
+    company = ctx.company
+    pdf = fiscal_print.build_quotation_request_pdf(company, request)
+    body = (f"Exmos. Senhores,\n\nA empresa {company.legal_name} pede a vossa melhor proposta para os artigos do pedido "
+            f"{request.doc_number}, em anexo.\n\nData limite para resposta: {request.deadline:%d/%m/%Y}.\n\n"
+            f"Com os melhores cumprimentos,\n{company.legal_name}\n")
+    filename = f"{request.doc_number.replace(' ', '_').replace('/', '-')}.pdf"
+    for target in targets:
+        for address in addresses[target.id]:
+            email_svc.send_after_commit(db, address, f"Pedido de cotação {request.doc_number} — {company.legal_name}", body,
+                                        [(filename, pdf, "application/pdf")], reply_to=company.email)
+        target.emailed_to, target.emailed_at = ", ".join(addresses[target.id])[:1000], utcnow()
+    _log(db, ctx, "email", "quotation_request", request.id, {"suppliers": [t.supplier_id for t in targets]})
+    return request
+
+
 def _invitation(request: QuotationRequest, supplier_id: str) -> QuotationSupplier:
     invitation = next((s for s in request.suppliers if s.supplier_id == supplier_id), None)
     if invitation is None:
@@ -219,7 +256,8 @@ def create_quotation(db: Session, ctx: CompanyContext, request: QuotationRequest
     if invitation.status == "responded":
         raise AppError("purchasing.quotation_exists", "O fornecedor já tem proposta; edite a existente.", 409, "supplier_id")
     quotation = Quotation(tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, request_id=request.id,
-                          supplier_id=supplier.id, status="received", created_by=ctx.user.id)
+                          supplier_id=supplier.id, status="received", created_by=ctx.user.id,
+                          history_score=suppliers.latest_score(db, supplier.id))  # o comprador pode mudá-la
     _fill_quotation(db, ctx, request, quotation, supplier, data)
     db.add(quotation)
     invitation.status = "responded"

@@ -2,13 +2,13 @@
 
 MVP do ciclo de aquisição: fornecedores, requisições internas, encomendas a fornecedor,
 recepções de mercadoria (entram no stock) e facturas de fornecedor (geram evento para Contas Correntes).
-Fase 3b: pedidos de cotação com comparação ponderada e devoluções. Falta a avaliação de fornecedores.
+Fase 3b: pedidos de cotação com comparação ponderada, devoluções e avaliação de fornecedores.
 """
 
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import JSON, Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin, VersionMixin
@@ -31,6 +31,49 @@ class Supplier(IdMixin, TimestampMixin, CompanyMixin, Base):
     payment_terms_days: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
     currency: Mapped[str] = mapped_column(String(3), default="AOA", nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
+
+
+class SupplierContact(IdMixin, TimestampMixin, CompanyMixin, Base):
+    __tablename__ = "supplier_contacts"
+
+    supplier_id: Mapped[str] = mapped_column(String(36), ForeignKey("suppliers.id"), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    role: Mapped[str | None] = mapped_column(String(100))
+    email: Mapped[str | None] = mapped_column(String(200))
+    phone: Mapped[str | None] = mapped_column(String(50))
+    is_primary: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    receives_quotations: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)  # pedidos de cotação
+
+
+class SupplierBankAccount(IdMixin, TimestampMixin, CompanyMixin, Base):
+    """Conta bancária do fornecedor. Editar exige permissão própria: trocar um IBAN é a fraude mais comum."""
+
+    __tablename__ = "supplier_bank_accounts"
+
+    supplier_id: Mapped[str] = mapped_column(String(36), ForeignKey("suppliers.id"), nullable=False, index=True)
+    bank_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    holder: Mapped[str | None] = mapped_column(String(200))
+    iban: Mapped[str | None] = mapped_column(String(34))
+    account_number: Mapped[str | None] = mapped_column(String(50))
+    swift: Mapped[str | None] = mapped_column(String(11))
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    is_primary: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
+class SupplierEvaluation(IdMixin, TimestampMixin, CompanyMixin, Base):
+    """Avaliação de um fornecedor num período, de 0 a 100 por critério. `score` é a média dos critérios dados."""
+
+    __tablename__ = "supplier_evaluations"
+
+    supplier_id: Mapped[str] = mapped_column(String(36), ForeignKey("suppliers.id"), nullable=False, index=True)
+    period_start: Mapped[date] = mapped_column(Date, nullable=False)
+    period_end: Mapped[date] = mapped_column(Date, nullable=False)
+    delivery_score: Mapped[Decimal | None] = mapped_column(DecimalType(7, 2))
+    quality_score: Mapped[Decimal | None] = mapped_column(DecimalType(7, 2))
+    price_score: Mapped[Decimal | None] = mapped_column(DecimalType(7, 2))
+    service_score: Mapped[Decimal | None] = mapped_column(DecimalType(7, 2))
+    score: Mapped[Decimal] = mapped_column(DecimalType(7, 2), nullable=False)
+    comments: Mapped[str | None] = mapped_column(String(1000))
 
 
 # ---------------------------------------------------------------------------
@@ -136,6 +179,9 @@ class QuotationSupplier(IdMixin, Base):
         String(36), ForeignKey("purchase_rfqs.id", ondelete="CASCADE"), index=True)
     supplier_id: Mapped[str] = mapped_column(String(36), ForeignKey("suppliers.id"), nullable=False, index=True)
     status: Mapped[str] = mapped_column(String(20), default="invited", nullable=False)  # invited|responded|declined
+    # Último envio do pedido por email. Diz que saiu para o servidor de email, não que foi lido.
+    emailed_to: Mapped[str | None] = mapped_column(String(1000))
+    emailed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     request: Mapped[QuotationRequest] = relationship(back_populates="suppliers")
 

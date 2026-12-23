@@ -13,6 +13,7 @@ from app.models.accounts import (
     Compensation,
     CompensationLine,
     OpenItem,
+    PaymentPromise,
     Settlement,
     SettlementAllocation,
 )
@@ -78,6 +79,9 @@ from app.models.purchasing import (
     Requisition,
     RequisitionLine,
     Supplier,
+    SupplierBankAccount,
+    SupplierContact,
+    SupplierEvaluation,
 )
 from app.models.sales import CustomerReturn, CustomerReturnLine, SalesDocument, SalesDocumentLine
 from app.models.series import DocumentSeries
@@ -85,6 +89,7 @@ from app.models.treasury import (
     BankStatement,
     BankStatementLine,
     CashSession,
+    ForecastItem,
     ReconciliationMatch,
     TreasuryAccount,
     TreasuryMovement,
@@ -123,6 +128,7 @@ __all__ = [
     "JournalEntry",
     "JournalEntryLine",
     "OpenItem",
+    "PaymentPromise",
     "Compensation",
     "CompensationLine",
     "Settlement",
@@ -148,6 +154,9 @@ __all__ = [
     "CustomerReturnLine",
     "Salesperson",
     "Supplier",
+    "SupplierBankAccount",
+    "SupplierContact",
+    "SupplierEvaluation",
     "LotBalance",
     "StockBalance",
     "StockLevel",
@@ -163,6 +172,7 @@ __all__ = [
     "BankStatement",
     "BankStatementLine",
     "CashSession",
+    "ForecastItem",
     "ReconciliationMatch",
     "TreasuryAccount",
     "TreasuryMovement",

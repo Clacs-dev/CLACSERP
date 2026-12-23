@@ -212,3 +212,51 @@ class MatchIn(BaseModel):
 class BankMovementIn(BaseModel):
     category: Literal["fee", "interest", "manual"]
     description: str | None = Field(default=None, max_length=300)
+
+
+# ---------- Previsão de caixa ----------
+class ForecastItemIn(BaseModel):
+    description: str = Field(min_length=2, max_length=200)
+    direction: Literal[1, -1] = Field(description="1 entrada, -1 saída")
+    amount: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    currency: str | None = Field(default=None, min_length=3, max_length=3, description="Omitido: moeda base")
+    first_date: date
+    recurrence: Literal["once", "monthly"] = "once"
+    end_date: date | None = Field(default=None, description="Só nas mensais; omitido: sem fim")
+
+
+class ForecastItemOut(ORMModel):
+    id: str
+    description: str
+    direction: int
+    amount: Decimal
+    currency: str
+    first_date: date
+    recurrence: str
+    end_date: date | None
+
+
+class ForecastPeriodOut(BaseModel):
+    start: date
+    end: date
+    inflow: Decimal
+    outflow: Decimal
+    balance: Decimal
+    by_source: dict[str, Decimal]  # receivables, promises, payables, pending_payments, draft_movements, planned, orders
+
+
+class ForecastCurrencyOut(BaseModel):
+    currency: str
+    opening_balance: Decimal
+    closing_balance: Decimal
+    overdue_receivables: Decimal = Field(description="Dívida vencida de clientes sem promessa: fora do saldo previsto")
+    first_negative_date: date | None
+    periods: list[ForecastPeriodOut]
+
+
+class ForecastOut(BaseModel):
+    date_from: date
+    date_to: date
+    period: str
+    includes_orders: bool
+    currencies: list[ForecastCurrencyOut]

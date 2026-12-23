@@ -17,9 +17,9 @@ logger = logging.getLogger("clacs.email")
 
 
 def send_after_commit(db: Session, to: str, subject: str, body: str,
-                      attachments: list[tuple[str, bytes, str]] | None = None) -> None:
+                      attachments: list[tuple[str, bytes, str]] | None = None, reply_to: str | None = None) -> None:
     """Envia só quando a transacção ficar gravada; se for desfeita, o email não sai."""
-    db.info.setdefault("emails", []).append((to, subject, body, attachments))
+    db.info.setdefault("emails", []).append((to, subject, body, attachments, reply_to))
 
 
 @event.listens_for(Session, "after_commit")
@@ -41,6 +41,7 @@ def send_email(
     subject: str,
     body: str,
     attachments: list[tuple[str, bytes, str]] | None = None,
+    reply_to: str | None = None,
 ) -> bool:
     """Envia um email de texto simples, com anexos opcionais (nome, bytes, mimetype).
 
@@ -54,6 +55,8 @@ def send_email(
     msg["From"] = s.smtp_from
     msg["To"] = to
     msg["Subject"] = subject
+    if reply_to:
+        msg["Reply-To"] = reply_to
     msg.set_content(body)
     for filename, data, mimetype in attachments or []:
         maintype, _, subtype = mimetype.partition("/")

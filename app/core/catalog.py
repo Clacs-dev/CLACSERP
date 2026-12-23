@@ -40,6 +40,7 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     # --- Compras (Fase 3)
     "purchasing.read": ("purchasing", "Consultar compras, fornecedores e documentos"),
     "purchasing.suppliers.write": ("purchasing", "Criar e editar fornecedores"),
+    "purchasing.suppliers.bank": ("purchasing", "Editar os dados bancários dos fornecedores"),
     "purchasing.requisitions.write": ("purchasing", "Criar, submeter e aprovar requisições"),
     "purchasing.quotations.write": ("purchasing", "Pedir, registar, comparar e seleccionar cotações"),
     "purchasing.orders.write": ("purchasing", "Criar e emitir encomendas a fornecedores"),
@@ -147,6 +148,7 @@ SYSTEM_ROLES: dict[str, tuple[str, list[str]]] = {
             "sales.documents.read",
             "sales.reports.read",
             "purchasing.read",
+            "purchasing.suppliers.bank",
             "accounts.read",
             "accounts.receipts.write",
             "accounts.payments.write",

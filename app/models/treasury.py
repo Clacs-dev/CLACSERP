@@ -123,7 +123,7 @@ class BankStatement(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
     account_id: Mapped[str] = mapped_column(String(36), ForeignKey("treasury_accounts.id"), nullable=False, index=True)
     file_name: Mapped[str] = mapped_column(String(200), nullable=False)
     file_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    file_format: Mapped[str] = mapped_column(String(10), nullable=False)  # csv|ofx
+    file_format: Mapped[str] = mapped_column(String(10), nullable=False)  # csv|ofx|xlsx
     period_start: Mapped[date] = mapped_column(Date, nullable=False)
     period_end: Mapped[date] = mapped_column(Date, nullable=False)
     opening_balance: Mapped[Decimal] = mapped_column(DecimalType(18, 2), nullable=False)
@@ -166,3 +166,17 @@ class ReconciliationMatch(IdMixin, TimestampMixin, CompanyMixin, Base):
         String(36), ForeignKey("treasury_bank_statements.id", name="fk_treasury_matches_statement"),
         nullable=False, index=True)
     method: Mapped[str] = mapped_column(String(20), nullable=False)  # reference|date_amount|manual|bank_origin|netted
+
+
+class ForecastItem(IdMixin, TimestampMixin, CompanyMixin, Base):
+    """Entrada ou saída prevista à mão (salários, rendas, impostos...), única ou mensal. Só serve a previsão de caixa."""
+
+    __tablename__ = "treasury_forecast_items"
+
+    description: Mapped[str] = mapped_column(String(200), nullable=False)
+    direction: Mapped[int] = mapped_column(Integer, nullable=False)  # +1 entrada / −1 saída
+    amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    first_date: Mapped[date] = mapped_column(Date, nullable=False)
+    recurrence: Mapped[str] = mapped_column(String(10), default="once", nullable=False)  # once | monthly
+    end_date: Mapped[date | None] = mapped_column(Date)

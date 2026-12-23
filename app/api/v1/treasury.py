@@ -1,5 +1,6 @@
 from collections import defaultdict
 from decimal import Decimal
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
 from sqlalchemy import func, select
@@ -8,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.deps import CompanyContext, require_permission
 from app.core.errors import AppError
-from app.models import BankStatement, CashSession, TreasuryAccount, TreasuryMovement, TreasuryTransfer
+from app.models import BankStatement, CashSession, ForecastItem, TreasuryAccount, TreasuryMovement, TreasuryTransfer
 from app.schemas.common import Page
 from app.schemas.treasury import (
     AccountIn,
@@ -18,6 +19,9 @@ from app.schemas.treasury import (
     CashMoveIn,
     CashSessionIn,
     CashSessionOut,
+    ForecastItemIn,
+    ForecastItemOut,
+    ForecastOut,
     MatchIn,
     MovementIn,
     MovementOut,
@@ -30,7 +34,7 @@ from app.schemas.treasury import (
     TransferOut,
     TransferReversalIn,
 )
-from app.services import cash, reconciliation
+from app.services import cash, forecast, reconciliation
 from app.services import treasury as svc
 from app.services.lookup import get_in_company
 
@@ -90,6 +94,36 @@ def position(ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db))
         acc[a.currency]["accounts"] += 1
         acc[a.currency]["balance"] += a.current_balance
     return [PositionOut(currency=c, accounts=v["accounts"], balance=v["balance"]) for c, v in sorted(acc.items())]
+
+
+# ---------------------------------------------------------------------------
+# Previsão de caixa
+# ---------------------------------------------------------------------------
+@router.get("/forecast", response_model=ForecastOut, summary="Previsão de caixa por moeda e período")
+def cash_forecast(
+    days: int = Query(90, ge=1, le=366), period: Literal["day", "week", "month"] = "week",
+    include_orders: bool = Query(False, description="Contar também as encomendas a fornecedor por facturar"),
+    ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
+):
+    return forecast.cash_forecast(db, ctx, days, period, include_orders)
+
+
+@router.get("/forecast/items", response_model=list[ForecastItemOut], summary="Listar previsões registadas à mão")
+def list_forecast_items(ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return db.scalars(select(ForecastItem).where(ForecastItem.company_id == ctx.company.id)
+                      .order_by(ForecastItem.first_date, ForecastItem.description)).all()
+
+
+@router.post("/forecast/items", response_model=ForecastItemOut, status_code=status.HTTP_201_CREATED,
+             summary="Registar uma entrada ou saída prevista (única ou mensal)")
+def create_forecast_item(data: ForecastItemIn, ctx: CompanyContext = Depends(MOV), db: Session = Depends(get_db)):
+    return _commit(db, forecast.create_item(db, ctx, data))
+
+
+@router.delete("/forecast/items/{item_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Apagar uma previsão")
+def delete_forecast_item(item_id: str, ctx: CompanyContext = Depends(MOV), db: Session = Depends(get_db)):
+    forecast.delete_item(db, ctx, get_in_company(db, ForecastItem, item_id, ctx.company.id, "Previsão"))
+    db.commit()
 
 
 # ---------------------------------------------------------------------------
@@ -299,7 +333,7 @@ def get_bank_statement(sid: str, ctx: CompanyContext = Depends(READ), db: Sessio
 
 
 @router.post("/bank-statements", response_model=StatementOut, status_code=status.HTTP_201_CREATED,
-             summary="Importar extracto (CSV ou OFX)")
+             summary="Importar extracto (Excel .xlsx, CSV ou OFX)")
 def import_bank_statement(
     account_id: str = Form(...),
     file: UploadFile = File(...),

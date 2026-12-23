@@ -122,6 +122,25 @@ class CompensationLine(IdMixin, Base):
     amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), nullable=False)
 
 
+class PaymentPromise(IdMixin, TimestampMixin, CompanyMixin, Base):
+    """Promessa de pagamento de um cliente sobre uma factura. Só se guarda se foi anulada: o resto do estado
+    (pendente, cumprida, falhada) calcula-se do que já foi liquidado (ver services/promises.py)."""
+
+    __tablename__ = "payment_promises"
+
+    customer_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    customer_name: Mapped[str | None] = mapped_column(String(200))
+    open_item_id: Mapped[str] = mapped_column(String(36), ForeignKey("open_items.id"), nullable=False, index=True)
+    made_on: Mapped[date] = mapped_column(Date, nullable=False)
+    promised_date: Mapped[date] = mapped_column(Date, nullable=False)
+    amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), nullable=False)
+    settled_before: Mapped[Decimal] = mapped_column(DecimalType(18, 2), nullable=False)  # já liquidado ao prometer
+    contact: Mapped[str | None] = mapped_column(String(200))
+    notes: Mapped[str | None] = mapped_column(String(300))
+    cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    cancel_reason: Mapped[str | None] = mapped_column(String(300))
+
+
 class CollectionReminder(IdMixin, TimestampMixin, CompanyMixin, Base):
     """Lembrete de cobrança a um cliente com dívida vencida (§5.6). draft → sent / cancelled.
     O envio efectivo (email/WhatsApp) fica para os conectores externos; aqui regista-se o aviso."""

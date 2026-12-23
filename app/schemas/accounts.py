@@ -112,6 +112,31 @@ class CompensationOut(ORMModel):
     lines: list[CompensationLineOut]
 
 
+class PromiseIn(BaseModel):
+    open_item_id: str = Field(description="Factura do cliente (documento em aberto)")
+    promised_date: date
+    amount: Amount
+    contact: str | None = Field(default=None, max_length=200, description="Quem prometeu")
+    notes: str | None = Field(default=None, max_length=300)
+
+
+class PromiseOut(BaseModel):
+    id: str
+    customer_id: str
+    customer_name: str | None
+    open_item_id: str
+    source_doc_number: str | None
+    currency: str
+    made_on: date
+    promised_date: date
+    amount: Decimal
+    missing: Decimal
+    status: Literal["pending", "kept", "broken", "cancelled"]
+    contact: str | None
+    notes: str | None
+    cancel_reason: str | None
+
+
 class PartyBalanceOut(BaseModel):
     party_id: str
     party_name: str | None
