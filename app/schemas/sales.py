@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from app.schemas.common import ORMModel
 from app.schemas.lots import LotIn, LotOut
+from app.schemas.masterdata import RetentionTaxType
 
 Qty = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=4)]
 Price = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=4)]
@@ -20,6 +21,7 @@ class SalesLineIn(BaseModel):
     discount_pct: Pct | None = None
     tax_code_id: str | None = Field(default=None, description="Omitido: imposto do artigo")
     retention_rate: Pct | None = Field(default=None, description="Retenção na fonte (%); omitido: a do artigo")
+    retention_tax_type: RetentionTaxType | None = Field(default=None, description="Imposto retido; omitido: o do artigo")
     description: str | None = Field(default=None, max_length=300)
     source_line_id: str | None = None
     lots: list[LotIn] = Field(default=[], max_length=1000,
@@ -92,6 +94,7 @@ class SalesLineOut(ORMModel):
     base_amount: Decimal
     tax_amount: Decimal
     retention_amount: Decimal
+    retention_tax_type: str | None
     cost_amount: Decimal
     line_total: Decimal
     source_line_id: str | None

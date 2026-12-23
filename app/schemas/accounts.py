@@ -80,6 +80,38 @@ class SettlementOut(ORMModel):
     rejection_reason: str | None
 
 
+class CompensationIn(BaseModel):
+    kind: Literal["receivable", "payable"] = "receivable"
+    party_id: str
+    compensation_date: date | None = Field(default=None, description="Por omissão, hoje")
+    notes: str | None = Field(default=None, max_length=300)
+    documents: list[AllocationIn] = Field(
+        min_length=2, max_length=200,
+        description="Facturas e notas de crédito, todas com valor positivo. A soma de umas tem de igualar a das outras")
+
+
+class CompensationLineOut(ORMModel):
+    open_item_id: str
+    source_doc_number: str | None
+    amount: Decimal  # negativo na nota de crédito
+
+
+class CompensationOut(ORMModel):
+    id: str
+    doc_number: str | None
+    kind: str
+    party_id: str
+    party_name: str | None
+    compensation_date: date
+    currency: str
+    amount: Decimal
+    status: str
+    notes: str | None
+    reversal_date: date | None
+    reversal_reason: str | None
+    lines: list[CompensationLineOut]
+
+
 class PartyBalanceOut(BaseModel):
     party_id: str
     party_name: str | None

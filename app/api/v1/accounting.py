@@ -24,6 +24,7 @@ from app.schemas.accounting import (
     PeriodIn,
     PeriodOut,
     ReasonIn,
+    LedgerOut,
     TrialBalanceRow,
 )
 from app.schemas.common import Page
@@ -238,6 +239,17 @@ def trial_balance(
     ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
 ):
     return svc.trial_balance(db, ctx, date_from, date_to)
+
+
+@router.get("/accounts/{account_id}/ledger", response_model=LedgerOut,
+            summary="Extracto (razão) de uma conta; numa conta agregadora junta as subcontas")
+def account_ledger(
+    account_id: str,
+    date_from: date | None = Query(None, description="Por omissão, o início do exercício"),
+    date_to: date | None = Query(None, description="Por omissão, hoje"),
+    ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
+):
+    return svc.account_ledger(db, ctx, account_id, date_from, date_to)
 
 
 @router.get("/financial-statements", response_model=FinancialStatementsOut,

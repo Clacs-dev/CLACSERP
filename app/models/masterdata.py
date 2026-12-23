@@ -86,6 +86,8 @@ class Item(IdMixin, TimestampMixin, CompanyMixin, Base):
     # Retenção na fonte (%) aplicada à base nas vendas (ex.: serviços). 0 = sem retenção.
     # TAXA A VALIDAR com especialista fiscal (§18.2).
     retention_rate: Mapped[Decimal] = mapped_column(DecimalType(7, 4), default=Decimal(0), nullable=False)
+    # Imposto retido, com os códigos do SAF-T (II, IRT, IPU...). Vazio = Imposto Industrial na exportação.
+    retention_tax_type: Mapped[str | None] = mapped_column(String(3))
     barcode: Mapped[str | None] = mapped_column(String(50), index=True)
     manufacturer_ref: Mapped[str | None] = mapped_column(String(50))
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)

@@ -8,7 +8,14 @@ from app.models.accounting import (
     JournalEntry,
     JournalEntryLine,
 )
-from app.models.accounts import CollectionReminder, OpenItem, Settlement, SettlementAllocation
+from app.models.accounts import (
+    CollectionReminder,
+    Compensation,
+    CompensationLine,
+    OpenItem,
+    Settlement,
+    SettlementAllocation,
+)
 from app.models.archive import DocumentArchive, DocumentShare, DocumentShareRecipient
 from app.models.audit import AuditLog
 from app.models.base import Base
@@ -116,6 +123,8 @@ __all__ = [
     "JournalEntry",
     "JournalEntryLine",
     "OpenItem",
+    "Compensation",
+    "CompensationLine",
     "Settlement",
     "SettlementAllocation",
     "PurchaseInvoice",

@@ -157,6 +157,54 @@ def build_purchase_invoice_pdf(company: Company, invoice, supplier) -> bytes:
     return buf.getvalue()
 
 
+MONTHS = ("Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro",
+          "Novembro", "Dezembro")
+PAYSLIP_WARNING = {"draft": "RASCUNHO — processamento ainda não aprovado", "cancelled": "ANULADO"}
+
+
+def build_payslip_pdf(company: Company, run, slip, employee) -> bytes:
+    """Recibo de vencimento de um colaborador."""
+    head = [Paragraph("Recibo de vencimento", TITLE),
+            Paragraph(f"<b>{MONTHS[run.month - 1]} de {run.year}</b>", RIGHT),
+            Paragraph(f"Data de processamento: {run.run_date:%d/%m/%Y}", RIGHT)]
+    top = Table([[_emit_block(company), head]], colWidths=[10.5 * 28.35, 6.3 * 28.35])
+    top.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+    story = [top, Spacer(1, 10)]
+    if run.status in PAYSLIP_WARNING:
+        story += [Paragraph(f"<b>{PAYSLIP_WARNING[run.status]}</b>", NORMAL), Spacer(1, 8)]
+    job = " · ".join(p for p in (employee.position, employee.department) if p)
+    story += [Paragraph("<b>Colaborador</b>", NORMAL),
+              Paragraph(escape(f"{slip.employee_code} · {slip.employee_name}"), NORMAL)]
+    if job:
+        story.append(Paragraph(escape(job), SMALL))
+    if employee.national_id:
+        story.append(Paragraph(f"Documento de identificação: {escape(employee.national_id)}", SMALL))
+    story.append(Spacer(1, 10))
+
+    rows = [[Paragraph("Código", CELLH), Paragraph("Descrição", CELLH), Paragraph("Abonos", CELLHR),
+             Paragraph("Descontos", CELLHR)]]
+    order = {"base": 0, "earning": 1, "deduction": 2}
+    for ln in sorted(slip.lines, key=lambda x: (order.get(x.kind, 3), x.code)):
+        deduction = ln.kind == "deduction"
+        rows.append([Paragraph(escape(ln.code), CELL), Paragraph(escape(ln.name), CELL),
+                     Paragraph("" if deduction else _money(ln.amount), CELLR),
+                     Paragraph(_money(ln.amount) if deduction else "", CELLR)])
+    rows.append([Paragraph("", CELL), Paragraph("<b>Totais</b>", CELL), Paragraph(f"<b>{_money(slip.gross)}</b>", CELLR),
+                 Paragraph(f"<b>{_money(slip.deductions)}</b>", CELLR)])
+    table = Table(rows, repeatRows=1, colWidths=[w * 28.35 for w in (2.8, 7.6, 3.4, 3.4)])
+    table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), ACCENT), ("GRID", (0, 0), (-1, -1), 0.4, BORDER),
+                               ("BACKGROUND", (0, -1), (-1, -1), LIGHT)]))
+    sign = Table([[Paragraph("O colaborador", SMALL), "", Paragraph("Pela empresa", SMALL)]],
+                 colWidths=[w * 28.35 for w in (7.0, 3.2, 7.0)])
+    sign.setStyle(TableStyle([("LINEABOVE", (0, 0), (0, 0), 0.6, BORDER), ("LINEABOVE", (2, 0), (2, 0), 0.6, BORDER)]))
+    story += [table, Spacer(1, 10),
+              Paragraph(f"<b>Líquido a receber: {_money(slip.net)} {employee.currency}</b>", RIGHT), Spacer(1, 50), sign]
+    buf = io.BytesIO()
+    SimpleDocTemplate(buf, pagesize=A4, topMargin=1.6 * 28.35, bottomMargin=1.4 * 28.35, leftMargin=1.8 * 28.35,
+                      rightMargin=1.8 * 28.35, title="Recibo de vencimento").build(story)
+    return buf.getvalue()
+
+
 def build_statement_pdf(company: Company, data: dict) -> bytes:
     """Extracto de conta corrente (documento informativo, sem valor fiscal)."""
     receivable = data["kind"] == "receivable"

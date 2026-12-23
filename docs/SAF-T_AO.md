@@ -147,8 +147,9 @@ Ressalvas conhecidas, a afinar com a AGT/contabilista:
   por nós) e não detalham linhas (o esquema não as prevê neste bloco).
 - **`Payments`** só exporta recibos (`receipt`) confirmados **com alocação** a facturas;
   adiantamentos puros (sem alocação) ficam de fora.
-- **`WithholdingTax`** (retenção na fonte) é calculada mas ainda não exportada no respectivo
-  elemento do SAF-T.
+- **`WithholdingTax`** (retenção na fonte) sai em cada factura e nota de crédito, uma entrada por tipo
+  de imposto (`retention_tax_type` do artigo ou da linha). Sem tipo indicado sai como `II`
+  (Imposto Industrial): confirmar com o especialista fiscal.
 - **Moedas** no `Header` limitadas a `AOA`/`USD` (restrição do próprio esquema).
 - **Ano fiscal** assumido igual ao ano civil (Jan–Dez) no período exportado.
 - `GroupingCode` (conta-pai) e `CustomerID/SupplierID` ao nível da transação do razão ficam por

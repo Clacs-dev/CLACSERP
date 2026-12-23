@@ -152,13 +152,14 @@ def _build_line(
         if source is None:
             raise AppError("sales.credit_note_line", "Cada linha da nota de crédito tem de referir a linha da factura.", 422, f"{field}.source_line_id")
         unit_price, discount_pct, tax_code_id = source.unit_price, source.discount_pct, source.tax_code_id
-        retention_rate = source.retention_rate
+        retention_rate, retention_tax_type = source.retention_rate, source.retention_tax_type
     else:
         price_entry = next((p for p in price_list.prices if p.item_id == item.id), None) if price_list else None
         unit_price = data.unit_price if data.unit_price is not None else (price_entry.price if price_entry else item.sale_price)
         discount_pct = data.discount_pct if data.discount_pct is not None else (price_entry.discount_pct if price_entry else ZERO)
         tax_code_id = data.tax_code_id or item.tax_code_id
         retention_rate = data.retention_rate if data.retention_rate is not None else item.retention_rate
+        retention_tax_type = data.retention_tax_type or item.retention_tax_type
 
     tax = get_in_company(db, TaxCode, tax_code_id, ctx.company.id, "Imposto", f"{field}.tax_code_id")
     if tax.status != "active" and doc_type != "NC":
@@ -182,6 +183,7 @@ def _build_line(
         tax_code=tax.code,
         tax_rate=tax.rate,
         retention_rate=retention_rate or ZERO,
+        retention_tax_type=retention_tax_type,
         exemption_code=tax.exemption_code,
         exemption_reason=tax.exemption_reason,
         source_line_id=source.id if source else None,
@@ -544,7 +546,8 @@ def convert(db: Session, ctx: CompanyContext, source: SalesDocument, data: Conve
         lines.append(
             SalesLineIn(
                 item_id=src.item_id, quantity=qty, unit_price=src.unit_price, discount_pct=src.discount_pct,
-                tax_code_id=src.tax_code_id, retention_rate=src.retention_rate, description=src.description,
+                tax_code_id=src.tax_code_id, retention_rate=src.retention_rate,
+                retention_tax_type=src.retention_tax_type, description=src.description,
                 source_line_id=src.id, lots=picks_by_line.get(line_id, []),
             )
         )
@@ -573,7 +576,8 @@ def duplicate(db: Session, ctx: CompanyContext, doc: SalesDocument) -> SalesDocu
     lines = [
         SalesLineIn(
             item_id=l.item_id, quantity=l.quantity, unit_price=l.unit_price, discount_pct=l.discount_pct,
-            tax_code_id=l.tax_code_id, retention_rate=l.retention_rate, description=l.description,
+            tax_code_id=l.tax_code_id, retention_rate=l.retention_rate,
+            retention_tax_type=l.retention_tax_type, description=l.description,
         )
         for l in doc.lines
     ]

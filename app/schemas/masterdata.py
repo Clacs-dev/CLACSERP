@@ -122,6 +122,7 @@ ItemType = Literal["merchandise", "raw_material", "finished_product", "consumabl
 
 
 Tracking = Literal["none", "lot", "serial"]
+RetentionTaxType = Literal["IRT", "II", "IS", "IVA", "IPU", "IAC", "OU"]  # códigos do SAF-T (AO)
 AlertDays = Annotated[int, Field(ge=0, le=3650)]
 
 
@@ -134,6 +135,7 @@ class ItemIn(BaseModel):
     tax_code_id: str
     sale_price: Price = Decimal(0)
     retention_rate: Annotated[Decimal, Field(ge=0, le=100, max_digits=7, decimal_places=4)] = Decimal(0)
+    retention_tax_type: RetentionTaxType | None = Field(default=None, description="Imposto retido; omitido: II (Imposto Industrial)")
     barcode: str | None = Field(default=None, max_length=50)
     manufacturer_ref: str | None = Field(default=None, max_length=50)
     status: Status = "active"
@@ -149,6 +151,7 @@ class ItemUpdate(BaseModel):
     tax_code_id: str | None = None
     sale_price: Price | None = None
     retention_rate: Annotated[Decimal, Field(ge=0, le=100, max_digits=7, decimal_places=4)] | None = None
+    retention_tax_type: RetentionTaxType | None = None
     barcode: str | None = Field(default=None, max_length=50)
     manufacturer_ref: str | None = Field(default=None, max_length=50)
     status: Status | None = None
@@ -170,6 +173,7 @@ class ItemOut(ORMModel):
     tax_rate: Decimal
     sale_price: Decimal
     retention_rate: Decimal
+    retention_tax_type: str | None
     barcode: str | None
     manufacturer_ref: str | None
     status: str

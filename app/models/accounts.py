@@ -85,6 +85,43 @@ class SettlementAllocation(IdMixin, Base):
     settlement: Mapped[Settlement] = relationship(back_populates="allocations")
 
 
+class Compensation(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
+    """Compensação: notas de crédito (ou devoluções a fornecedor) aplicadas a facturas do mesmo parceiro.
+
+    Não entra nem sai dinheiro e o saldo do parceiro não muda; só ficam liquidados os documentos entre si.
+    """
+
+    __tablename__ = "compensations"
+
+    number: Mapped[int | None] = mapped_column()
+    doc_number: Mapped[str | None] = mapped_column(String(40))
+    kind: Mapped[str] = mapped_column(String(12), nullable=False, index=True)  # receivable | payable
+    party_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    party_name: Mapped[str | None] = mapped_column(String(200))
+    compensation_date: Mapped[date] = mapped_column(Date, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="confirmed", nullable=False)  # confirmed | reversed
+    notes: Mapped[str | None] = mapped_column(String(300))
+    reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reversed_by: Mapped[str | None] = mapped_column(String(36))
+    reversal_date: Mapped[date | None] = mapped_column(Date)
+    reversal_reason: Mapped[str | None] = mapped_column(String(300))
+
+    lines: Mapped[list["CompensationLine"]] = relationship(cascade="all, delete-orphan", lazy="selectin")
+
+
+class CompensationLine(IdMixin, Base):
+    """`amount` com o sinal do documento: positivo na factura, negativo na nota de crédito. Somam zero."""
+
+    __tablename__ = "compensation_lines"
+
+    compensation_id: Mapped[str] = mapped_column(String(36), ForeignKey("compensations.id", ondelete="CASCADE"), index=True)
+    open_item_id: Mapped[str] = mapped_column(String(36), ForeignKey("open_items.id"), nullable=False, index=True)
+    source_doc_number: Mapped[str | None] = mapped_column(String(40))
+    amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), nullable=False)
+
+
 class CollectionReminder(IdMixin, TimestampMixin, CompanyMixin, Base):
     """Lembrete de cobrança a um cliente com dívida vencida (§5.6). draft → sent / cancelled.
     O envio efectivo (email/WhatsApp) fica para os conectores externos; aqui regista-se o aviso."""

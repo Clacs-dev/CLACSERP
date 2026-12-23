@@ -324,6 +324,20 @@ def _totals(parent: ET.Element, doc: SalesDocument) -> None:
         _el(cur, "ExchangeRate", _num(doc.exchange_rate))
 
 
+def _withholding(parent: ET.Element, doc: SalesDocument) -> None:
+    """Retenção na fonte feita pelo cliente, uma entrada por tipo de imposto retido."""
+    groups: dict[str, list] = defaultdict(list)
+    for line in doc.lines:
+        if line.retention_amount:
+            groups[line.retention_tax_type or "II"].append(line)
+    for tax_type, lines in groups.items():
+        rates = sorted({line.retention_rate for line in lines})
+        node = _el(parent, "WithholdingTax")
+        _el(node, "WithholdingTaxType", tax_type)
+        _el(node, "WithholdingTaxDescription", ("Retencao na fonte " + ", ".join(f"{_num(r)}%" for r in rates))[:60])
+        _el(node, "WithholdingTaxAmount", _two(_base(doc, sum((line.retention_amount for line in lines), ZERO))))
+
+
 def _invoice(parent: ET.Element, doc: SalesDocument, customer_code: str) -> None:
     debit = doc.doc_type in DEBIT_TYPES
     inv = _el(parent, "Invoice")
@@ -344,6 +358,7 @@ def _invoice(parent: ET.Element, doc: SalesDocument, customer_code: str) -> None
     for line in doc.lines:
         _line(inv, doc, line, debit)
     _totals(inv, doc)
+    _withholding(inv, doc)
 
 
 def _stock_movement(parent: ET.Element, doc: SalesDocument, customer_code: str) -> None:

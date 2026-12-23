@@ -11,12 +11,14 @@ from app.core.clock import today
 from app.core.database import get_db
 from app.core.deps import CompanyContext, get_company_context, require_permission
 from app.core.errors import AppError
-from app.models import CollectionReminder, OpenItem, Settlement
+from app.models import CollectionReminder, Compensation, OpenItem, Settlement
 from app.schemas.accounts import (
     AccountStatementOut,
     AgingRowOut,
     AllocateIn,
     AllocationOut,
+    CompensationIn,
+    CompensationOut,
     OpenItemOut,
     PartyBalanceOut,
     ReminderGenerateIn,
@@ -27,7 +29,7 @@ from app.schemas.accounts import (
 from app.schemas.common import Page
 from app.schemas.treasury import RejectionIn, ReversalIn
 from app.services import accounts as svc
-from app.services import fiscal_print, statements
+from app.services import compensations, fiscal_print, statements
 from app.services.lookup import get_in_company
 
 router = APIRouter(prefix="/accounts", tags=["Contas Correntes"])
@@ -280,3 +282,49 @@ def reverse_settlement(sid: str, data: ReversalIn, ctx: CompanyContext = Depends
     db.commit()
     db.refresh(s)
     return _settlement_out(s)
+
+
+# ---------------------------------------------------------------------------
+# Compensações (nota de crédito ↔ factura)
+# ---------------------------------------------------------------------------
+@router.get("/compensations", response_model=Page[CompensationOut], summary="Listar compensações")
+def list_compensations(
+    kind: str | None = None, party_id: str | None = None,
+    page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
+    ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db),
+):
+    query = select(Compensation).where(Compensation.company_id == ctx.company.id)
+    if kind:
+        query = query.where(Compensation.kind == kind)
+    if party_id:
+        query = query.where(Compensation.party_id == party_id)
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = db.scalars(query.order_by(Compensation.created_at.desc()).offset((page - 1) * size).limit(size)).all()
+    return Page(items=rows, total=total, page=page, size=size)
+
+
+@router.post("/compensations", response_model=CompensationOut, status_code=status.HTTP_201_CREATED,
+             summary="Compensar notas de crédito com facturas do mesmo cliente ou fornecedor")
+def create_compensation(data: CompensationIn, ctx: CompanyContext = Depends(_write_any), db: Session = Depends(get_db)):
+    needed = "accounts.receipts.write" if data.kind == "receivable" else "accounts.payments.write"
+    if not ctx.has(needed):
+        raise AppError("auth.forbidden", "Sem permissão para compensar estes documentos.", 403)
+    comp = compensations.create(db, ctx, data)
+    db.commit()
+    db.refresh(comp)
+    return comp
+
+
+@router.get("/compensations/{cid}", response_model=CompensationOut, summary="Consultar compensação")
+def get_compensation(cid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return get_in_company(db, Compensation, cid, ctx.company.id, "Compensação")
+
+
+@router.post("/compensations/{cid}/reverse", response_model=CompensationOut,
+             summary="Desfazer uma compensação (os documentos voltam a ficar em aberto)")
+def reverse_compensation(cid: str, data: ReversalIn, ctx: CompanyContext = Depends(REVERSE), db: Session = Depends(get_db)):
+    comp = compensations.reverse(db, ctx, get_in_company(db, Compensation, cid, ctx.company.id, "Compensação"),
+                                 data.reason, data.reversal_date)
+    db.commit()
+    db.refresh(comp)
+    return comp

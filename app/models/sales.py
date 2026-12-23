@@ -114,6 +114,7 @@ class SalesDocumentLine(IdMixin, VersionMixin, Base):
     # Retenção na fonte (§4.2) e custo da mercadoria vendida (CMP, §4.7) para a margem.
     retention_rate: Mapped[Decimal] = mapped_column(DecimalType(7, 4), default=ZERO, nullable=False)
     retention_amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
+    retention_tax_type: Mapped[str | None] = mapped_column(String(3))
     cost_amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
 
     # Rastreio de conversões (entregas e facturação parciais, §4.5)

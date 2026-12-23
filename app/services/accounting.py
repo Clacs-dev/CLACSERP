@@ -305,6 +305,70 @@ def trial_balance(db: Session, ctx: CompanyContext, date_from: date | None, date
     return rows
 
 
+def _ledger_accounts(db: Session, ctx: CompanyContext, account: Account) -> list[Account]:
+    """A própria conta; numa conta agregadora, também todas as que lhe pertencem (pela ligação ou pelo código)."""
+    if account.is_postable:
+        return [account]
+    found, pending = {account.id: account}, [account]
+    everything = db.scalars(select(Account).where(Account.company_id == ctx.company.id)).all()
+    while pending:
+        parent = pending.pop()
+        for a in everything:
+            if a.id not in found and (a.parent_id == parent.id or a.code.startswith(account.code)):
+                found[a.id] = a
+                pending.append(a)
+    return list(found.values())
+
+
+def account_ledger(db: Session, ctx: CompanyContext, account_id: str, date_from: date | None,
+                   date_to: date | None) -> dict:
+    """Extracto (razão) de uma conta: saldo anterior, movimentos efectuados e saldo corrente (débito − crédito).
+
+    As contas de proveitos e custos recomeçam em cada exercício: o saldo anterior só conta desde o seu início.
+    """
+    account = get_in_company(db, Account, account_id, ctx.company.id, "Conta", "account_id")
+    date_to = date_to or today()
+    first_month = ctx.company.fiscal_year_start_month or 1
+
+    def year_start(on: date) -> date:
+        return date(on.year if on.month >= first_month else on.year - 1, first_month, 1)
+
+    date_from = date_from or year_start(date_to)
+    if date_from > date_to:
+        raise AppError("accounting.bad_period", "A data inicial é posterior à final.", 422, "date_from")
+    accounts = {a.id: a for a in _ledger_accounts(db, ctx, account)}
+    rows = db.execute(
+        select(JournalEntry.id, JournalEntry.entry_date, JournalEntry.doc_number, JournalEntry.reference,
+               JournalEntry.description, JournalEntry.source_type, JournalEntry.source_id,
+               JournalEntryLine.account_id, JournalEntryLine.description.label("line_description"),
+               JournalEntryLine.debit, JournalEntryLine.credit, JournalEntryLine.cost_center)
+        .join(JournalEntry, JournalEntryLine.entry_id == JournalEntry.id)
+        .where(JournalEntry.company_id == ctx.company.id, JournalEntry.status == "posted",
+               JournalEntry.entry_date <= date_to, JournalEntryLine.account_id.in_(accounts))
+        .order_by(JournalEntry.entry_date, JournalEntry.number, JournalEntryLine.id)).all()
+    opening = total_debit = total_credit = ZERO
+    restart = year_start(date_from)
+    period = []
+    for r in rows:
+        if r.entry_date >= date_from:
+            period.append(r)
+        elif accounts[r.account_id].nature not in ("income", "expense") or r.entry_date >= restart:
+            opening += r.debit - r.credit
+    balance, lines = opening, []
+    for r in period:
+        balance += r.debit - r.credit
+        total_debit += r.debit
+        total_credit += r.credit
+        lines.append({
+            "entry_id": r.id, "date": r.entry_date, "doc_number": r.doc_number, "reference": r.reference,
+            "account_code": accounts[r.account_id].code, "description": r.line_description or r.description,
+            "source_type": r.source_type, "source_id": r.source_id, "cost_center": r.cost_center,
+            "debit": r.debit, "credit": r.credit, "balance": balance})
+    return {"account_id": account.id, "account_code": account.code, "account_name": account.name,
+            "nature": account.nature, "date_from": date_from, "date_to": date_to, "opening_balance": opening,
+            "total_debit": total_debit, "total_credit": total_credit, "closing_balance": balance, "lines": lines}
+
+
 # ---------------------------------------------------------------------------
 # Demonstrações financeiras (Balanço e Demonstração de Resultados)
 # ---------------------------------------------------------------------------

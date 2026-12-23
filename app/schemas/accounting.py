@@ -157,6 +157,37 @@ class TrialBalanceRow(BaseModel):
     balance: Decimal
 
 
+class LedgerLineOut(BaseModel):
+    entry_id: str
+    date: date
+    doc_number: str | None
+    reference: str | None
+    account_code: str
+    description: str | None
+    source_type: str
+    source_id: str | None
+    cost_center: str | None
+    debit: Decimal
+    credit: Decimal
+    balance: Decimal
+
+
+class LedgerOut(BaseModel):
+    """Saldos em débito − crédito: positivo é saldo devedor, negativo é saldo credor."""
+
+    account_id: str
+    account_code: str
+    account_name: str
+    nature: str
+    date_from: date
+    date_to: date
+    opening_balance: Decimal
+    total_debit: Decimal
+    total_credit: Decimal
+    closing_balance: Decimal
+    lines: list[LedgerLineOut]
+
+
 class ReasonIn(BaseModel):
     reason: str | None = Field(default=None, max_length=300)
 

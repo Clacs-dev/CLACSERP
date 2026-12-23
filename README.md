@@ -48,7 +48,7 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 
 **Valores por defeito de cada empresa:** IVA 14%, 7%, 5% e Isento (M00); unidades UN, KG, L, M, CX, H, SRV; armazéns PRINCIPAL (por defeito) e TRANSITO. **As taxas e os códigos de isenção têm de ser validados por um especialista fiscal.**
 
-**Ainda não incluído (fases seguintes ou validação AGT):** saldos e limite de crédito do cliente (Fase 4), assinatura/hash AGT, SAF-T e impressão PDF.
+**Retenção na fonte:** o artigo (ou a linha) indica a taxa e, em `retention_tax_type`, o imposto retido com os códigos do SAF-T: `II`, `IRT`, `IPU`, `IAC`, `IS`, `IVA` ou `OU`. Sem indicação, o SAF-T declara `II` (Imposto Industrial). **A validar por um especialista fiscal.**
 
 ### Fase 2 — Inventários
 
@@ -126,7 +126,7 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 
 **Devoluções de cliente:** são tratadas pela **nota de crédito de venda** (`NC`) do módulo de Vendas — repõe o stock e reduz a conta a receber via `SalesCreditNoteIssued`.
 
-**Ainda não incluído (Fase 3b):** cotações/RFQ e comparação de propostas, avaliação de fornecedores e dados bancários/contactos do fornecedor.
+**Ainda não incluído (Fase 3b):** avaliação de fornecedores e dados bancários/contactos do fornecedor.
 
 ### Fase 4 — Contas Correntes
 
@@ -137,6 +137,7 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 | Recebimentos (clientes) | `POST /accounts/receipts` |
 | Pagamentos (fornecedores) | `POST /accounts/payments` |
 | Liquidações | `GET /accounts/settlements`, `GET /accounts/settlements/{id}`, `POST .../allocate`, `POST .../reverse` |
+| Compensações | `GET/POST /accounts/compensations`, `GET .../{id}`, `POST .../{id}/reverse` |
 | Extracto de conta | `GET /accounts/statement`, `GET /accounts/statement.pdf` |
 
 **Como funciona:**
@@ -157,7 +158,7 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 
 **Extracto de conta:** documentos, liquidações e estornos por ordem de data, com saldo anterior e corrente, separado por moeda. O saldo já desconta os adiantamentos.
 
-**Ainda não incluído:** compensação nota de crédito ↔ factura.
+**Compensações:** `POST /accounts/compensations` liquida facturas com notas de crédito do mesmo cliente (ou facturas com devoluções do mesmo fornecedor). Indicam-se os documentos e os valores, todos positivos; o que se tira das facturas tem de igualar o que se tira das notas de crédito, na mesma moeda. Não entra dinheiro, não há lançamento contabilístico e o saldo do parceiro não muda. Desfaz-se com motivo em `.../reverse`. Permissões: as de recebimentos (clientes) ou pagamentos (fornecedores); desfazer exige `accounts.settlements.reverse`.
 
 **Multimoeda — taxas de câmbio:**
 
@@ -214,7 +215,7 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 | Mapeamento de contas | `GET/PUT /accounting/mapping` |
 | Lançamentos | `GET/POST /accounting/entries`, `POST .../post`, `.../cancel` |
 | Automático | `POST /accounting/sync` |
-| Relatórios | `GET /accounting/trial-balance`, `GET /accounting/financial-statements` |
+| Relatórios | `GET /accounting/accounts/{id}/ledger`, `GET /accounting/trial-balance`, `GET /accounting/financial-statements` |
 
 **Como funciona:**
 - **Exercício económico (entidade concreta):** `POST /accounting/fiscal-years {year}` cria o exercício (código = ano, datas conforme o mês de início do exercício da empresa) e **gera automaticamente os 12 períodos mensais**. O exercício é **autoritativo**: fechá-lo (`.../close`) fecha os seus períodos e **bloqueia novos lançamentos** nesse ano — mesmo que um período seja reaberto isoladamente, enquanto o exercício estiver fechado o lançamento é recusado (`accounting.fiscal_year_closed`); `.../reopen` reverte. Ao criar o exercício, um período avulso sobreposto sem lançamentos (ex.: o anual do arranque) é substituído; com lançamentos, a operação pára e pede associação manual.
@@ -223,7 +224,9 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 - **`POST /accounting/sync`** lança automaticamente as facturas ainda não contabilizadas, pelo mapeamento: factura de venda → Dr Clientes / Cr Vendas / Cr IVA a pagar; nota de crédito → o inverso; factura de fornecedor → Dr Compras / Dr IVA a recuperar / Cr Fornecedores; devolução a fornecedor → o inverso da compra; recebimentos/pagamentos → caixa/banco ↔ cliente/fornecedor. É um consumidor independente do outbox (marca os eventos já lançados), por isso é idempotente.
 - **`GET /accounting/financial-statements`** devolve a **Demonstração de Resultados** (proveitos − custos do período → resultado líquido) e o **Balanço** (activo, passivo, capital próprio e resultado do exercício acumulado até à data), a partir das naturezas das contas; inclui `balanced` (activo = passivo + capital + resultado). Aceita `date_from`/`date_to`.
 
-**Ainda não incluído (Fase 6b):** imobilizado e depreciações, mapas fiscais/declarativos, razão e extracto detalhado por conta, e dimensões analíticas além do centro de custo.
+- **`GET /accounting/accounts/{id}/ledger`** é o extracto (razão) de uma conta: saldo anterior, lançamentos efectuados e saldo corrente em débito − crédito. Numa conta agregadora junta as subcontas. As contas de proveitos e custos recomeçam do zero em cada exercício.
+
+**Ainda não incluído (Fase 6b):** imobilizado e depreciações, mapas fiscais/declarativos e dimensões analíticas além do centro de custo.
 
 ### Fase 7 — Recursos Humanos (módulo de evolução)
 
@@ -234,13 +237,14 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 | Colaboradores | `GET/POST /hr/employees`, `GET/PATCH .../{id}`, `PUT .../{id}/components` |
 | Componentes salariais | `GET/POST /hr/components`, `PATCH .../{id}` |
 | Processamento salarial | `GET/POST /hr/payroll-runs`, `GET .../{id}`, `POST .../approve`, `.../close`, `.../cancel` |
+| Recibo de vencimento (PDF) | `GET /hr/payroll-runs/{id}/payslips/{payslip_id}/pdf` |
 
 **Como funciona:**
 - Cada **colaborador** tem salário base e **componentes** atribuídos (abonos/descontos), cada um com valor **fixo** ou **percentagem do salário base**.
 - O **processamento mensal** gera um recibo por colaborador activo: **ilíquido** = base + abonos, **descontos** = soma dos descontos, **líquido** = ilíquido − descontos; com os totais do processamento.
 - Ciclo do processamento: rascunho → aprovado → fechado (cancelável enquanto não fechado); um mês não se processa duas vezes.
 
-**Ainda não incluído (Fase 7b):** assiduidade/férias/ausências, tabelas legais de IRT/INSS, integração automática com a Contabilidade e a Tesouraria, geração de recibos em PDF e avaliação/formação.
+**Ainda não incluído (Fase 7b):** assiduidade/férias/ausências, tabelas legais de IRT/INSS, integração automática com a Contabilidade e a Tesouraria e avaliação/formação.
 
 ### Fase 8 — Integrações e BI
 
@@ -303,7 +307,7 @@ copy .env.example .env      # preencher SECRET_KEY e BOOTSTRAP_ADMIN_*
 .venv\Scripts\uvicorn app.main:app --reload
 ```
 
-Testes: `.venv\Scripts\python -m pytest`
+Testes: `.venv\Scripts\python -m pytest`. No GitHub correm sozinhos em cada envio (`.github/workflows/testes.yml`), em SQLite e PostgreSQL, com a verificação das migrações.
 
 Nova migração depois de alterar modelos:
 `.venv\Scripts\alembic revision --autogenerate -m "descricao"`

@@ -292,3 +292,29 @@ def test_unsigned_without_key_is_still_well_formed(api, setup):
     inv = q(ET.fromstring(r.text), "SourceDocuments", "SalesInvoices", "Invoice")
     assert q(inv, "Hash").text == "0"
     assert q(inv, "HashControl").text == "0"
+
+
+def test_withholding_tax_by_type(api, setup):
+    units, taxes = setup["units"], setup["taxes"]
+    rent = api.ok("post", "/items", {"code": "R001", "description": "Renda", "item_type": "service", "unit_id": units["H"],
+                  "tax_code_id": taxes["ISE"], "sale_price": "2000", "retention_rate": "15", "retention_tax_type": "IPU"})
+    fee = api.ok("post", "/items", {"code": "H001", "description": "Consultoria", "item_type": "service",
+                 "unit_id": units["H"], "tax_code_id": taxes["ISE"], "sale_price": "1000", "retention_rate": "6.5"})
+    assert (rent["retention_tax_type"], fee["retention_tax_type"]) == ("IPU", None)
+    ft = issue_ft(api, setup, [{"item_id": i["id"], "quantity": "1"} for i in (rent, fee, setup["service"])])
+    nc = api.ok("post", f"/sales/documents/{ft['id']}/convert", {"target_type": "NC", "reason": "Anulação da renda",
+                "lines": [{"source_line_id": ft["lines"][0]["id"], "quantity": "1"}]}, 201)
+    api.ok("post", f"/sales/documents/{nc['id']}/issue")
+    issue_ft(api, setup)  # sem retenção: não leva o bloco
+
+    root = ET.fromstring(api.get(f"/sales/saft?year={YEAR}").text)
+    found = {q(inv, "InvoiceNo").text: [(q(w, "WithholdingTaxType").text, q(w, "WithholdingTaxAmount").text)
+                                        for w in qall(inv, "WithholdingTax")]
+             for inv in qall(root, "SourceDocuments", "SalesInvoices", "Invoice")}
+    assert found[ft["doc_number"]] == [("IPU", "300.00"), ("II", "65.00")]
+    assert found[f"NC A{YEAR}/1"] == [("IPU", "300.00")]
+    assert found[f"FT A{YEAR}/2"] == []
+    invoice = qall(root, "SourceDocuments", "SalesInvoices", "Invoice")[0]
+    assert [c.tag.split("}")[1] for c in invoice][-3:] == ["DocumentTotals", "WithholdingTax", "WithholdingTax"]
+    assert api.post("/items", {"code": "X", "description": "X", "unit_id": units["H"], "tax_code_id": taxes["ISE"],
+                               "retention_tax_type": "XPTO"}).status_code == 422

@@ -1,9 +1,10 @@
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.deps import CompanyContext, require_permission
+from app.core.errors import AppError
 from app.models import Employee, PayrollRun, SalaryComponent
 from app.schemas.common import Page
 from app.schemas.hr import (
@@ -17,6 +18,7 @@ from app.schemas.hr import (
     RunOut,
     RunSummaryOut,
 )
+from app.services import fiscal_print
 from app.services import hr as svc
 from app.services.lookup import get_in_company
 
@@ -132,6 +134,17 @@ def create_run(data: RunIn, ctx: CompanyContext = Depends(PAY), db: Session = De
 @router.get("/payroll-runs/{rid}", response_model=RunOut, summary="Consultar processamento salarial")
 def get_run(rid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     return _run(db, ctx, rid)
+
+
+@router.get("/payroll-runs/{rid}/payslips/{pid}/pdf", summary="Recibo de vencimento em PDF")
+def payslip_pdf(rid: str, pid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    run = _run(db, ctx, rid)
+    slip = next((p for p in run.payslips if p.id == pid), None)
+    if slip is None:
+        raise AppError("hr_payslips.not_found", "Recibo não encontrado.", 404)
+    pdf = fiscal_print.build_payslip_pdf(ctx.company, run, slip, db.get(Employee, slip.employee_id))
+    return Response(content=pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="recibo-{run.year}-{run.month:02d}.pdf"'})
 
 
 @router.post("/payroll-runs/{rid}/approve", response_model=RunOut, summary="Aprovar processamento salarial")

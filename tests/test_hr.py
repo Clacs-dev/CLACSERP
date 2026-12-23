@@ -74,3 +74,24 @@ def test_payroll_lifecycle_and_duplicate(api, staff):
 def test_payroll_without_employees(api):
     r = api.post("/hr/payroll-runs", {"year": YEAR, "month": 8})
     assert r.status_code == 422 and r.json()["error"]["code"] == "hr.no_employees"
+
+
+def test_payslip_pdf(api, staff):
+    import io
+
+    from pypdf import PdfReader
+
+    run = api.ok("post", "/hr/payroll-runs", {"year": YEAR, "month": 6}, 201)
+    url = f"/hr/payroll-runs/{run['id']}/payslips/{run['payslips'][0]['id']}/pdf"
+
+    def text():
+        r = api.get(url)
+        assert r.status_code == 200 and r.headers["content-type"] == "application/pdf"
+        return PdfReader(io.BytesIO(r.content)).pages[0].extract_text()
+
+    draft = text()
+    assert "Ana Paula" in draft and "Junho de" in draft and "Segurança social" in draft and "RASCUNHO" in draft
+    assert "117" in draft.split("Líquido a receber")[1]
+    api.ok("post", f"/hr/payroll-runs/{run['id']}/approve")
+    assert "RASCUNHO" not in text()
+    assert api.get(f"/hr/payroll-runs/{run['id']}/payslips/nao-existe/pdf").status_code == 404
