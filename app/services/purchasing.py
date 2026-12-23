@@ -132,17 +132,25 @@ def create_requisition(db: Session, ctx: CompanyContext, data) -> Requisition:
     return req
 
 
+def _number_requisition(db: Session, ctx: CompanyContext, req: Requisition) -> None:
+    if req.doc_number is None:
+        allocated = allocate_number(db, _series(db, ctx, "REQ", req.requisition_date.year), ctx.company.id)
+        req.number, req.doc_number = allocated.number, allocated.formatted
+
+
 def submit_requisition(db: Session, ctx: CompanyContext, req: Requisition) -> Requisition:
     if req.status != "draft":
         raise AppError("purchasing.req_state", "Só se submete uma requisição em rascunho.", 409)
+    _number_requisition(db, ctx, req)
     req.status = "submitted"
-    _log(db, ctx, "submit", "requisition", req.id, None)
+    _log(db, ctx, "submit", "requisition", req.id, {"doc_number": req.doc_number})
     return req
 
 
 def decide_requisition(db: Session, ctx: CompanyContext, req: Requisition, approve: bool, reason: str | None) -> Requisition:
     if req.status not in ("submitted",):
         raise AppError("purchasing.req_state", "Só se decide uma requisição submetida.", 409)
+    _number_requisition(db, ctx, req)  # submetidas antes de haver numeração
     req.status = "approved" if approve else "rejected"
     req.reason = reason
     if approve:

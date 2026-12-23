@@ -25,7 +25,7 @@ class SalesLineIn(BaseModel):
 
 class SalesDocumentIn(BaseModel):
     doc_type: str = Field(min_length=1, max_length=10)
-    series_id: str
+    series_id: str | None = Field(default=None, description="Omitido: série por defeito do ano (criada automaticamente)")
     customer_id: str
     issue_date: date | None = Field(default=None, description="Omitido: hoje")
     due_date: date | None = None
@@ -51,7 +51,7 @@ class ConvertLineIn(BaseModel):
 
 class ConvertIn(BaseModel):
     target_type: str
-    series_id: str
+    series_id: str | None = Field(default=None, description="Omitido: série por defeito do ano (criada automaticamente)")
     issue_date: date | None = None
     reason: str | None = Field(default=None, max_length=300)
     lines: list[ConvertLineIn] | None = Field(default=None, description="Omitido: todas as quantidades pendentes")
@@ -221,7 +221,7 @@ class InspectIn(BaseModel):
 
 
 class CreditReturnIn(BaseModel):
-    series_id: str = Field(description="Série da nota de crédito")
+    series_id: str | None = Field(default=None, description="Série da nota de crédito; omitido: a por defeito do ano")
     issue_date: date | None = None
 
 

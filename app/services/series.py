@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.core.errors import AppError
 from app.models import DocumentSeries, FiscalYear
+from app.services import audit
 
 
 @dataclass(frozen=True)
@@ -31,21 +32,25 @@ def assert_year_open(fy: FiscalYear | None) -> None:
                        f"O exercício {fy.code} está fechado; não é possível numerar nem abrir séries.", 409)
 
 
-def ensure_series(db: Session, company_id: str, tenant_id: str, doc_type: str, fiscal_year: int, code: str = "A") -> str:
-    """Devolve o id de uma série aberta para o tipo/exercício, criando-a se não existir.
+def ensure_series(db: Session, company_id: str, tenant_id: str, doc_type: str, fiscal_year: int, code: str = "A",
+                  user_id: str | None = None) -> str:
+    """Devolve o id da série aberta do tipo/exercício (a «por defeito» primeiro), criando a primeira se não houver.
 
-    Usado por movimentos internos (MOV, TRF) que não exigem configuração prévia de série.
+    Se alguém fechou todas as séries, não se abre outra sozinho: é uma decisão de quem gere as séries.
     """
-    series_id = db.scalar(
-        select(DocumentSeries.id).where(
+    rows = db.execute(
+        select(DocumentSeries.id, DocumentSeries.status).where(
             DocumentSeries.company_id == company_id,
             DocumentSeries.doc_type == doc_type,
             DocumentSeries.fiscal_year == fiscal_year,
-            DocumentSeries.status == "open",
-        )
-    )
-    if series_id:
-        return series_id
+        ).order_by(DocumentSeries.is_default.desc(), DocumentSeries.code)
+    ).all()
+    for row in rows:
+        if row.status == "open":
+            return row.id
+    if rows:
+        raise AppError("series.all_closed",
+                       f"As séries {doc_type} de {fiscal_year} estão fechadas. Crie uma nova série.", 409, "series_id")
     fy = resolve_fiscal_year(db, company_id, fiscal_year)
     assert_year_open(fy)
     series = DocumentSeries(
@@ -54,6 +59,9 @@ def ensure_series(db: Session, company_id: str, tenant_id: str, doc_type: str, f
     )
     db.add(series)
     db.flush()
+    audit.record(db, action="create", entity="document_series", entity_id=series.id, tenant_id=tenant_id,
+                 company_id=company_id, user_id=user_id,
+                 changes={"doc_type": doc_type, "code": code, "fiscal_year": fiscal_year, "automatic": True})
     return series.id
 
 

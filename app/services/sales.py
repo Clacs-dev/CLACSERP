@@ -31,7 +31,7 @@ from app.models import (
 from app.models.base import utcnow
 from app.schemas.sales import ConvertIn, SalesDocumentIn, SalesLineIn
 from app.services import accounts, archive, audit, events, inventory, saft
-from app.services.series import allocate_number
+from app.services.series import allocate_number, ensure_series
 
 CENT = Decimal("0.01")
 ZERO = Decimal(0)
@@ -107,6 +107,17 @@ def _series(db: Session, ctx: CompanyContext, series_id: str, doc_type: str) -> 
     if series.status != "open":
         raise AppError("sales.series_closed", "A série está fechada.", 422, "series_id")
     return series
+
+
+def _series_for(db: Session, ctx: CompanyContext, series_id: str | None, doc_type: str, year: int,
+                current_id: str | None = None) -> str:
+    """Série indicada; sem ela, a actual do rascunho (se servir para o ano) ou a série por defeito."""
+    if series_id:
+        return _series(db, ctx, series_id, doc_type).id
+    current = db.get(DocumentSeries, current_id) if current_id else None
+    if current is not None and current.status == "open" and current.fiscal_year == year:
+        return current.id
+    return ensure_series(db, ctx.company.id, ctx.company.tenant_id, doc_type, year, user_id=ctx.user.id)
 
 
 def _active_customer(db: Session, ctx: CompanyContext, customer_id: str) -> Customer:
@@ -185,7 +196,8 @@ def save_draft(db: Session, ctx: CompanyContext, data: SalesDocumentIn, doc: Sal
             raise AppError("sales.doc_type_change", "Não é possível mudar o tipo de um documento.", 422, "doc_type")
         source = db.get(SalesDocument, doc.source_document_id) if doc.source_document_id else None
 
-    _series(db, ctx, data.series_id, doc_type)
+    issue_date = data.issue_date or today()
+    series_id = _series_for(db, ctx, data.series_id, doc_type, issue_date.year, doc.series_id if doc else None)
     customer = _active_customer(db, ctx, data.customer_id)
     if source is not None and source.customer_id != customer.id:
         raise AppError("sales.customer_mismatch", "O cliente tem de ser o do documento de origem.", 422, "customer_id")
@@ -231,8 +243,8 @@ def save_draft(db: Session, ctx: CompanyContext, data: SalesDocumentIn, doc: Sal
 
     values = dict(
         doc_type=doc_type,
-        series_id=data.series_id,
-        issue_date=data.issue_date or today(),
+        series_id=series_id,
+        issue_date=issue_date,
         due_date=data.due_date,
         customer_id=customer.id,
         customer_name=customer.name,
@@ -560,8 +572,10 @@ def duplicate(db: Session, ctx: CompanyContext, doc: SalesDocument) -> SalesDocu
         )
         for l in doc.lines
     ]
+    series = db.get(DocumentSeries, doc.series_id)
+    same_series = series is not None and series.status == "open" and series.fiscal_year == today().year
     data = SalesDocumentIn(
-        doc_type=doc.doc_type, series_id=doc.series_id, customer_id=doc.customer_id, issue_date=today(),
+        doc_type=doc.doc_type, series_id=doc.series_id if same_series else None, customer_id=doc.customer_id, issue_date=today(),
         currency=doc.currency, exchange_rate=doc.exchange_rate, price_list_id=doc.price_list_id,
         salesperson_id=doc.salesperson_id, payment_terms_days=doc.payment_terms_days,
         cost_center_id=doc.cost_center_id, project_id=doc.project_id, warehouse_id=doc.warehouse_id,
