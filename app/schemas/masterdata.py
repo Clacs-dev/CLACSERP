@@ -121,6 +121,10 @@ class ProjectOut(ORMModel):
 ItemType = Literal["merchandise", "raw_material", "finished_product", "consumable", "asset", "service"]
 
 
+Tracking = Literal["none", "lot", "serial"]
+AlertDays = Annotated[int, Field(ge=0, le=3650)]
+
+
 class ItemIn(BaseModel):
     code: Annotated[str, Field(min_length=1, max_length=50, pattern=r"^[A-Za-z0-9_.\-/]+$")]
     description: str = Field(min_length=1, max_length=200)
@@ -133,6 +137,9 @@ class ItemIn(BaseModel):
     barcode: str | None = Field(default=None, max_length=50)
     manufacturer_ref: str | None = Field(default=None, max_length=50)
     status: Status = "active"
+    tracking: Tracking = "none"
+    expiry_control: bool = Field(default=False, description="Exige validade em cada lote")
+    expiry_alert_days: AlertDays = Field(default=30, description="Dias de antecedência do aviso de validade")
 
 
 class ItemUpdate(BaseModel):
@@ -145,6 +152,9 @@ class ItemUpdate(BaseModel):
     barcode: str | None = Field(default=None, max_length=50)
     manufacturer_ref: str | None = Field(default=None, max_length=50)
     status: Status | None = None
+    tracking: Tracking | None = None
+    expiry_control: bool | None = None
+    expiry_alert_days: AlertDays | None = None
 
 
 class ItemOut(ORMModel):
@@ -163,6 +173,9 @@ class ItemOut(ORMModel):
     barcode: str | None
     manufacturer_ref: str | None
     status: str
+    tracking: str
+    expiry_control: bool
+    expiry_alert_days: int
     updated_at: datetime
 
     @classmethod

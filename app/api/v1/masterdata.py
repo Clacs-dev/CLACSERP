@@ -52,7 +52,7 @@ from app.schemas.masterdata import (
     UnitIn,
     UnitOut,
 )
-from app.services import audit
+from app.services import audit, lots
 
 router = APIRouter(tags=["Cadastros"])
 
@@ -205,6 +205,7 @@ def create_item(data: ItemIn, ctx: CompanyContext = Depends(WRITE_ITEMS), db: Se
     ensure_unique_code(db, Item, ctx.company.id, data.code, "artigo")
     values = data.model_dump()
     _check_item_refs(db, ctx, values)
+    lots.check_item_config(db, None, values)
     item = Item(**values, tenant_id=ctx.company.tenant_id, company_id=ctx.company.id,
                 created_by=ctx.user.id, updated_by=ctx.user.id)
     db.add(item)
@@ -220,6 +221,7 @@ def update_item(item_id: str, data: ItemUpdate, ctx: CompanyContext = Depends(WR
     item = get_in_company(db, Item, item_id, ctx.company.id, "Artigo")
     changes = data.model_dump(exclude_unset=True)
     _check_item_refs(db, ctx, changes)
+    lots.check_item_config(db, item, changes)
     before = snapshot(item, changes)
     for k, v in changes.items():
         setattr(item, k, v)

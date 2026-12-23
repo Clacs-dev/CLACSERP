@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Date, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, Date, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin, VersionMixin
@@ -122,6 +122,8 @@ class SalesDocumentLine(IdMixin, VersionMixin, Base):
     qty_delivered: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
     qty_invoiced: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
     qty_credited: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
+    # Guia de remessa: lotes/números de série a expedir e, depois de emitida, os expedidos.
+    lots: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
 
 
 class CustomerReturn(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):

@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, ForeignKey, Integer, String, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin
@@ -67,7 +67,7 @@ ITEM_TYPES = ("merchandise", "raw_material", "finished_product", "consumable", "
 
 
 class Item(IdMixin, TimestampMixin, CompanyMixin, Base):
-    """Artigo ou serviço (§8.2). Campos de stock (lotes, mínimos, ...) chegam na Fase 2."""
+    """Artigo ou serviço (§8.2). `tracking` e `expiry_control` definem a gestão por lote, série e validade."""
 
     __tablename__ = "items"
     __table_args__ = (
@@ -89,6 +89,10 @@ class Item(IdMixin, TimestampMixin, CompanyMixin, Base):
     barcode: Mapped[str | None] = mapped_column(String(50), index=True)
     manufacturer_ref: Mapped[str | None] = mapped_column(String(50))
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
+    # Rastreio: none, lot (lote) ou serial (número de série). Só muda com stock zero (ver services/lots.py).
+    tracking: Mapped[str] = mapped_column(String(10), default="none", server_default="none", nullable=False)
+    expiry_control: Mapped[bool] = mapped_column(default=False, server_default=false(), nullable=False)
+    expiry_alert_days: Mapped[int] = mapped_column(default=30, server_default="30", nullable=False)
 
     unit: Mapped[Unit] = relationship(lazy="joined")
     tax_code: Mapped[TaxCode] = relationship(lazy="joined")

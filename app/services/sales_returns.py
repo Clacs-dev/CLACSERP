@@ -16,10 +16,10 @@ from sqlalchemy.orm import Session
 from app.core.clock import today
 from app.core.deps import CompanyContext
 from app.core.errors import AppError
-from app.models import CustomerReturn, CustomerReturnLine, SalesDocument
+from app.models import CustomerReturn, CustomerReturnLine, Item, SalesDocument, SalesDocumentLine
 from app.models.base import utcnow
 from app.schemas.sales import ConvertIn, ConvertLineIn, CreditReturnIn, CustomerReturnIn, InspectIn
-from app.services import audit, inventory
+from app.services import audit, inventory, lots
 from app.services import sales as sales_svc
 from app.services.lookup import get_in_company
 from app.services.series import allocate_number, ensure_series
@@ -40,6 +40,28 @@ def _unit_cost(db: Session, ctx: CompanyContext, src_line, warehouse_id: str | N
     if src_line.cost_amount and src_line.cost_amount > 0 and src_line.quantity > 0:
         return (src_line.cost_amount / src_line.quantity).quantize(Decimal("0.0001"), ROUND_HALF_UP)
     return inventory.avg_cost(db, ctx, src_line.item_id, warehouse_id)
+
+
+def _returned_lots(db: Session, line: CustomerReturnLine, src_line, given) -> list | None:
+    """Lotes que voltam ao armazém. Compara-os com os da guia de origem, quando a factura veio de uma guia."""
+    item = db.get(Item, line.item_id)
+    if item.tracking == "none":
+        return lots.check(item, line.accepted_quantity, given, required=False)
+    origin = src_line
+    while origin is not None and not origin.lots:
+        origin = db.get(SalesDocumentLine, origin.source_line_id) if origin.source_line_id else None
+    delivered = origin.lots if origin is not None else None
+    if not given and delivered:
+        if lots.total(delivered) == line.accepted_quantity:
+            return delivered
+        if len(delivered) == 1:
+            return [{**delivered[0], "quantity": str(line.accepted_quantity)}]
+    picks = lots.check(item, line.accepted_quantity, given, required=True)
+    known = {p["code"] for p in delivered or []}
+    for p in picks:
+        if known and p["code"] not in known:
+            raise AppError("sales.return_lot", f"{item.code}: o lote/série {p['code']} não consta da guia de origem.", 422, "lots")
+    return picks
 
 
 def create_return(db: Session, ctx: CompanyContext, data: CustomerReturnIn) -> CustomerReturn:
@@ -99,6 +121,7 @@ def inspect_return(db: Session, ctx: CompanyContext, ret: CustomerReturn, data: 
     if ret.status != "received":
         raise AppError("sales.return_state", "Só devoluções recebidas podem ser inspeccionadas.", 409)
     accepted_by_line = {l.line_id: l.accepted_quantity for l in data.lines}
+    lots_by_line = {l.line_id: l.lots for l in data.lines}
     for line in ret.lines:
         accepted = accepted_by_line.get(line.id, line.quantity)  # omitida: aceita tudo
         if accepted > line.quantity:
@@ -112,12 +135,15 @@ def inspect_return(db: Session, ctx: CompanyContext, ret: CustomerReturn, data: 
         if line.is_service or line.accepted_quantity <= 0:
             continue
         line.unit_cost = _unit_cost(db, ctx, by_src[line.source_line_id], ret.warehouse_id)
-        stock_lines.append(SimpleNamespace(item_id=line.item_id, quantity=line.accepted_quantity, unit_cost=line.unit_cost))
+        stock_lines.append(SimpleNamespace(item_id=line.item_id, quantity=line.accepted_quantity, unit_cost=line.unit_cost,
+                                           lots=_returned_lots(db, line, by_src[line.source_line_id], lots_by_line.get(line.id))))
     if stock_lines:
         wh = inventory.sales_warehouse(db, ctx, ret.warehouse_id)
         mov_in = SimpleNamespace(movement_type="in", warehouse_id=wh.id, movement_date=today(),
                                  reason=f"Devolução {ret.doc_number}", lines=stock_lines)
-        inventory.confirm_movement(db, ctx, inventory.create_movement(db, ctx, mov_in))
+        mov = inventory.create_movement(db, ctx, mov_in)
+        mov.source_type, mov.source_document_id, mov.source_ref = "sales_return", ret.id, ret.doc_number
+        inventory.confirm_movement(db, ctx, mov)
 
     ret.status, ret.inspected_at = "inspected", utcnow()
     _log(db, ctx, "inspect", ret)

@@ -8,7 +8,7 @@ Fase 3b: pedidos de cotação com comparação ponderada e devoluções. Falta a
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin, VersionMixin
@@ -278,6 +278,7 @@ class GoodsReceiptLine(IdMixin, Base):
     item_id: Mapped[str] = mapped_column(String(36), ForeignKey("items.id"), nullable=False, index=True)
     quantity: Mapped[Decimal] = mapped_column(DecimalType(18, 4), nullable=False)
     unit_cost: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
+    lots: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
 
     receipt: Mapped[GoodsReceipt] = relationship(back_populates="lines")
 
@@ -375,5 +376,6 @@ class PurchaseReturnLine(IdMixin, Base):
     base_amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
     tax_amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
     line_total: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
+    lots: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
 
     purchase_return: Mapped[PurchaseReturn] = relationship(back_populates="lines")

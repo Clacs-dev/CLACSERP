@@ -71,7 +71,25 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 
 **Inventário físico (contagens):** `GET/POST /inventory/counts`, `POST .../record`, `.../approve`, `.../cancel`. Abre-se uma contagem (fotografa o stock do sistema sem o alterar), registam-se as quantidades contadas e, ao **aprovar** (outro utilizador: quem registou quantidades com diferença não pode aprovar o acerto), gera-se o movimento de acerto que corrige a quantidade (o custo médio mantém-se) — §8.4/§17.3.
 
-**Ainda não incluído (Fase 2b):** lotes, números de série, validade e valorização FIFO.
+**Lotes, números de série e validades (§8):** cada artigo define `tracking` (`none`, `lot` ou `serial`), `expiry_control` (validade obrigatória) e `expiry_alert_days`.
+
+| Área | Endpoints (`/api/v1`) |
+|---|---|
+| Lotes e séries com saldo por armazém | `GET /inventory/lots?item_id=&warehouse_id=&code=&in_stock=` |
+| Rasto (fornecedor → armazém → cliente) | `GET /inventory/lots/{id}` |
+| Validades a expirar | `GET /inventory/lots/expiring?days=` (sem `days`: o prazo de aviso de cada artigo) |
+| Bloquear, desbloquear, corrigir validade | `POST /inventory/lots/{id}/block`, `.../unblock`, `PATCH .../expiry` (com motivo) |
+
+- As linhas de movimentos, transferências, recepções, guias, devoluções e contagens aceitam `lots: [{code, quantity, expiry_date, manufactured_on}]`; a soma tem de ser igual à quantidade da linha. Depois de confirmadas, mostram os lotes que se moveram.
+- **Entradas** exigem sempre os lotes. A recepção de compras recusa lotes já expirados. Um número de série só pode estar em stock uma vez em toda a empresa.
+- **Saídas:** sem lotes indicados, saem primeiro os que expiram antes (FEFO). Os números de série têm de ser indicados.
+- Lotes **expirados ou bloqueados** não se vendem nem contam para o disponível (`unusable` nas existências). Retiram-se por acerto, transferência ou devolução a fornecedor, indicando-os. No próprio dia da validade o lote ainda se vende.
+- Anular uma guia repõe os mesmos lotes. A devolução de cliente usa os da guia de origem; se houver mais do que um possível, têm de ser indicados na inspecção.
+- A contagem compara lote a lote: gera acerto mesmo quando o total bate certo mas os lotes não.
+- A gestão por lote, série ou validade só se altera com **stock zero** do artigo em todos os armazéns.
+- Os lotes não alteram a valorização: o custo continua a ser o médio do armazém.
+
+**Ainda não incluído (Fase 2b):** localizações dentro do armazém, stock mínimo e valorização FIFO.
 
 ### Fase 3 — Compras
 

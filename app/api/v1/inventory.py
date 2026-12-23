@@ -4,17 +4,27 @@ from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.clock import today
 from app.core.database import get_db
 from app.core.deps import CompanyContext, require_permission
 from app.core.errors import AppError
 from app.models import (
     Item,
     PhysicalCount,
+    Customer,
+    CustomerReturn,
+    GoodsReceipt,
+    LotBalance,
+    PurchaseReturn,
+    SalesDocument,
     StockBalance,
+    StockLot,
     StockMovement,
     StockMovementLine,
+    StockMovementLot,
     StockReservation,
     StockTransfer,
+    Supplier,
     Warehouse,
 )
 from app.schemas.common import Page
@@ -22,17 +32,23 @@ from app.schemas.inventory import (
     CountIn,
     CountOut,
     CountRecordIn,
+    ExpiryAlertOut,
+    LotExpiryIn,
+    LotReasonIn,
+    LotTraceOut,
     MovementIn,
     MovementOut,
     ReasonIn,
     ReservationOut,
     StockBalanceOut,
+    StockLotOut,
     TransferIn,
     TransferOut,
     WarehouseIn,
     WarehouseOut,
 )
 from app.services import inventory as svc
+from app.services import lots as lots_svc
 from app.services.lookup import ensure_unique_code, get_in_company
 
 router = APIRouter(prefix="/inventory", tags=["Inventários"])
@@ -105,10 +121,13 @@ def list_stock(
     if item_id:
         query = query.where(StockBalance.item_id == item_id)
     balances = db.scalars(query).all()
+    unusable = lots_svc.unusable(db, ctx.company.id, warehouse_id, item_id)
+    held = {b.id: unusable.get((b.warehouse_id, b.item_id), svc.ZERO) for b in balances}
     return [
         StockBalanceOut(
             id=b.id, warehouse_id=b.warehouse_id, item_id=b.item_id, quantity=b.quantity,
-            reserved=b.reserved, avg_cost=b.avg_cost, available=svc.available(b),
+            reserved=b.reserved, avg_cost=b.avg_cost, unusable=held[b.id],
+            available=svc.available(b, held[b.id]),
         )
         for b in balances
     ]
@@ -145,9 +164,129 @@ def kardex(
             "movement_id": m.id, "doc_number": m.doc_number, "movement_type": m.movement_type,
             "warehouse_id": m.warehouse_id, "date": m.movement_date.isoformat(), "source_ref": m.source_ref,
             "direction": ln.direction, "quantity": str(ln.quantity), "unit_cost": str(ln.unit_cost),
+            "lots": ln.lots,
         }
         for m, ln in rows
     ]
+
+
+# ---------------------------------------------------------------------------
+# Lotes, números de série e validades
+# ---------------------------------------------------------------------------
+def _lot(db: Session, ctx: CompanyContext, lot_id: str) -> StockLot:
+    return get_in_company(db, StockLot, lot_id, ctx.company.id, "Lote")
+
+
+def _lots_out(db: Session, lots: list[StockLot]) -> list[StockLotOut]:
+    ids = [lot.id for lot in lots]
+    codes = dict(db.execute(select(Item.id, Item.code).where(Item.id.in_({lot.item_id for lot in lots}))).all())
+    where: dict[str, list] = {}
+    for b in db.scalars(select(LotBalance).where(LotBalance.lot_id.in_(ids), LotBalance.quantity > 0)):
+        where.setdefault(b.lot_id, []).append({"warehouse_id": b.warehouse_id, "quantity": b.quantity})
+    return [
+        StockLotOut(
+            id=lot.id, item_id=lot.item_id, item_code=codes[lot.item_id], code=lot.code, expiry_date=lot.expiry_date,
+            manufactured_on=lot.manufactured_on, status=lot.status, block_reason=lot.block_reason,
+            expired=bool(lot.expiry_date and lot.expiry_date < today()),
+            quantity=sum((w["quantity"] for w in where.get(lot.id, [])), svc.ZERO), warehouses=where.get(lot.id, []),
+        )
+        for lot in lots
+    ]
+
+
+@router.get("/lots", response_model=Page[StockLotOut], summary="Lotes e números de série, com o saldo por armazém")
+def list_lots(
+    item_id: str | None = None,
+    warehouse_id: str | None = None,
+    code: str | None = Query(None, description="Código exacto do lote ou número de série"),
+    status_: str | None = Query(None, alias="status"),
+    in_stock: bool = Query(True, description="Só os que têm stock"),
+    page: int = Query(1, ge=1),
+    size: int = Query(50, ge=1, le=200),
+    ctx: CompanyContext = Depends(READ),
+    db: Session = Depends(get_db),
+):
+    query = select(StockLot).where(StockLot.company_id == ctx.company.id)
+    if item_id:
+        query = query.where(StockLot.item_id == item_id)
+    if code:
+        query = query.where(StockLot.code == code)
+    if status_:
+        query = query.where(StockLot.status == status_)
+    if in_stock or warehouse_id:
+        held = select(LotBalance.lot_id).where(LotBalance.company_id == ctx.company.id, LotBalance.quantity > 0)
+        if warehouse_id:
+            held = held.where(LotBalance.warehouse_id == warehouse_id)
+        query = query.where(StockLot.id.in_(held))
+    total = db.scalar(select(func.count()).select_from(query.subquery()))
+    rows = db.scalars(query.order_by(StockLot.expiry_date.is_(None), StockLot.expiry_date, StockLot.code)
+                      .offset((page - 1) * size).limit(size)).all()
+    return Page(items=_lots_out(db, rows), total=total, page=page, size=size)
+
+
+@router.get("/lots/expiring", response_model=list[ExpiryAlertOut], summary="Lotes com stock expirados ou a expirar")
+def expiring_lots(
+    days: int | None = Query(None, ge=0, le=3650, description="Omitido: o prazo de aviso de cada artigo"),
+    warehouse_id: str | None = None,
+    ctx: CompanyContext = Depends(READ),
+    db: Session = Depends(get_db),
+):
+    return lots_svc.expiry_alerts(db, ctx.company.id, days, warehouse_id)
+
+
+@router.get("/lots/{lot_id}", response_model=LotTraceOut, summary="Rasto do lote: de que fornecedor veio e a que clientes foi")
+def trace_lot(lot_id: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    lot = _lot(db, ctx, lot_id)
+    rows = db.execute(
+        select(StockMovement, StockMovementLine, StockMovementLot.quantity)
+        .join(StockMovementLine, StockMovementLine.movement_id == StockMovement.id)
+        .join(StockMovementLot, StockMovementLot.movement_line_id == StockMovementLine.id)
+        .where(StockMovementLot.lot_id == lot.id, StockMovement.company_id == ctx.company.id)
+        .order_by(StockMovement.confirmed_at, StockMovement.created_at, StockMovementLine.direction)
+    ).all()
+    sources = {m.source_document_id for m, _, _ in rows if m.source_document_id}
+    party: dict[str, tuple] = {}
+    for doc in db.scalars(select(SalesDocument).where(SalesDocument.id.in_(sources))):
+        party[doc.id] = ("customer", doc.customer_id, doc.customer_name)
+    for ret in db.scalars(select(CustomerReturn).where(CustomerReturn.id.in_(sources))):
+        party[ret.id] = ("customer", ret.customer_id, ret.customer_name)
+    for model in (GoodsReceipt, PurchaseReturn):
+        for doc_id, sid, name in db.execute(select(model.id, Supplier.id, Supplier.legal_name).join(
+                Supplier, Supplier.id == model.supplier_id).where(model.id.in_(sources))):
+            party[doc_id] = ("supplier", sid, name)
+    return {
+        "lot": _lots_out(db, [lot])[0],
+        "movements": [
+            {
+                "movement_id": m.id, "doc_number": m.doc_number, "date": m.movement_date, "movement_type": m.movement_type,
+                "source_type": m.source_type, "source_ref": m.source_ref, "source_document_id": m.source_document_id,
+                "warehouse_id": m.warehouse_id, "direction": ln.direction, "quantity": qty,
+                **dict(zip(("party_type", "party_id", "party_name"), party.get(m.source_document_id, (None, None, None)))),
+            }
+            for m, ln, qty in rows
+        ],
+    }
+
+
+def _lot_action(db: Session, lot: StockLot) -> StockLotOut:
+    db.commit()
+    db.refresh(lot)
+    return _lots_out(db, [lot])[0]
+
+
+@router.post("/lots/{lot_id}/block", response_model=StockLotOut, summary="Bloquear lote (quarentena, recolha): deixa de se vender")
+def block_lot(lot_id: str, data: LotReasonIn, ctx: CompanyContext = Depends(MOV_CONFIRM), db: Session = Depends(get_db)):
+    return _lot_action(db, lots_svc.set_blocked(db, ctx, _lot(db, ctx, lot_id), True, data.reason))
+
+
+@router.post("/lots/{lot_id}/unblock", response_model=StockLotOut, summary="Desbloquear lote")
+def unblock_lot(lot_id: str, data: LotReasonIn, ctx: CompanyContext = Depends(MOV_CONFIRM), db: Session = Depends(get_db)):
+    return _lot_action(db, lots_svc.set_blocked(db, ctx, _lot(db, ctx, lot_id), False, data.reason))
+
+
+@router.patch("/lots/{lot_id}/expiry", response_model=StockLotOut, summary="Corrigir a validade do lote (com motivo)")
+def correct_lot_expiry(lot_id: str, data: LotExpiryIn, ctx: CompanyContext = Depends(MOV_CONFIRM), db: Session = Depends(get_db)):
+    return _lot_action(db, lots_svc.correct_expiry(db, ctx, _lot(db, ctx, lot_id), data.expiry_date, data.reason))
 
 
 # ---------------------------------------------------------------------------

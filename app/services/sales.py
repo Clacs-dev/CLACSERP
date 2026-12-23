@@ -30,7 +30,7 @@ from app.models import (
 )
 from app.models.base import utcnow
 from app.schemas.sales import ConvertIn, SalesDocumentIn, SalesLineIn
-from app.services import accounts, archive, audit, events, inventory, saft
+from app.services import accounts, archive, audit, events, inventory, lots, saft
 from app.services.series import allocate_number, ensure_series
 
 CENT = Decimal("0.01")
@@ -164,8 +164,12 @@ def _build_line(
     if tax.status != "active" and doc_type != "NC":
         raise AppError("sales.tax_inactive", "Imposto inactivo.", 422, f"{field}.tax_code_id")
 
+    if data.lots and doc_type != "GR":
+        raise AppError("sales.lots_only_delivery", "Os lotes e números de série indicam-se na guia de remessa.", 422, f"{field}.lots")
+
     return SalesDocumentLine(
         line_no=idx + 1,
+        lots=lots.check(item, data.quantity, data.lots, required=False, field=f"{field}.lots"),
         item_id=item.id,
         item_code=item.code,
         description=data.description or (source.description if source else item.description),
@@ -529,6 +533,7 @@ def convert(db: Session, ctx: CompanyContext, source: SalesDocument, data: Conve
         if data.lines is not None
         else {l.id: l.quantity - (getattr(l, counter) if counter else ZERO) for l in source.lines}
     )
+    picks_by_line = {l.source_line_id: l.lots for l in data.lines or []}
     lines: list[SalesLineIn] = []
     for line_id, qty in requested.items():
         src = by_id.get(line_id)
@@ -540,7 +545,7 @@ def convert(db: Session, ctx: CompanyContext, source: SalesDocument, data: Conve
             SalesLineIn(
                 item_id=src.item_id, quantity=qty, unit_price=src.unit_price, discount_pct=src.discount_pct,
                 tax_code_id=src.tax_code_id, retention_rate=src.retention_rate, description=src.description,
-                source_line_id=src.id,
+                source_line_id=src.id, lots=picks_by_line.get(line_id, []),
             )
         )
     if not lines:

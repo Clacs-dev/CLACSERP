@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from app.schemas.common import ORMModel
+from app.schemas.lots import LotIn, LotOut
 
 Code = Annotated[str, Field(min_length=1, max_length=30, pattern=r"^[A-Za-z0-9_.\-]+$")]
 Qty = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=4)]
@@ -338,6 +339,7 @@ class OrderOut(ORMModel):
 class ReceiptLineIn(BaseModel):
     order_line_id: str
     quantity: Qty
+    lots: list[LotIn] = Field(default=[], max_length=1000)
 
 
 class ReceiptIn(BaseModel):
@@ -352,6 +354,7 @@ class ReceiptLineOut(ORMModel):
     item_id: str
     quantity: Decimal
     unit_cost: Decimal
+    lots: list[LotOut] | None = None
 
 
 class ReceiptOut(ORMModel):
@@ -437,6 +440,7 @@ class ReturnLineIn(BaseModel):
     quantity: Qty
     unit_price: Price
     tax_code_id: str | None = None
+    lots: list[LotIn] = Field(default=[], max_length=1000)
 
 
 class ReturnIn(BaseModel):
@@ -460,6 +464,7 @@ class ReturnLineOut(ORMModel):
     base_amount: Decimal
     tax_amount: Decimal
     line_total: Decimal
+    lots: list[LotOut] | None = None
 
 
 class ReturnOut(ORMModel):

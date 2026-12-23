@@ -31,6 +31,7 @@ from app.models import (
     TreasuryAccount,
 )
 from app.services import accounts as accounts_svc
+from app.services import lots
 
 ZERO = Decimal(0)
 
@@ -91,6 +92,8 @@ def dashboard(db: Session, ctx: CompanyContext) -> dict:
     stock_value = sum((b.quantity * b.avg_cost for b in balances), ZERO)
     items_with_stock = sum(1 for b in balances if b.quantity > 0)
 
+    alerts = lots.expiry_alerts(db, cid)
+
     # RH (último processamento)
     last_run = db.scalar(select(PayrollRun).where(PayrollRun.company_id == cid)
                          .order_by(PayrollRun.year.desc(), PayrollRun.month.desc()))
@@ -105,7 +108,9 @@ def dashboard(db: Session, ctx: CompanyContext) -> dict:
         "payables": {"open": pay_bal, "overdue": pay_over},
         "treasury": {"accounts": len(accounts),
                      "balances": [{"currency": c, "balance": v} for c, v in sorted(treasury_by_ccy.items())]},
-        "inventory": {"items_with_stock": items_with_stock, "stock_value": stock_value},
+        "inventory": {"items_with_stock": items_with_stock, "stock_value": stock_value,
+                      "expired_lots": sum(a["expired"] for a in alerts),
+                      "expiring_lots": sum(not a["expired"] for a in alerts)},
         "payroll": ({"period": f"{last_run.year}-{last_run.month:02d}", "net_total": last_run.total_net}
                     if last_run else None),
         "pending_events": db.scalar(select(DomainEvent.id).where(

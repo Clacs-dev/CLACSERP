@@ -11,7 +11,9 @@ formato de campos à semelhança do modelo em vigor na região.
 from __future__ import annotations
 
 import io
+from datetime import date
 from decimal import Decimal
+from xml.sax.saxutils import escape
 
 from reportlab.graphics.barcode.qr import QrCodeWidget
 from reportlab.graphics.shapes import Drawing
@@ -47,6 +49,20 @@ CELLHR = ParagraphStyle("chr", parent=CELLH, alignment=2)
 
 def _money(v: Decimal) -> str:
     return f"{(v or ZERO):,.2f}"
+
+
+def _lots_text(line) -> str:
+    """Lotes ou números de série expedidos (só as guias os têm)."""
+    if not line.lots:
+        return ""
+    parts = []
+    for p in line.lots:
+        qty = Decimal(p["quantity"])
+        text = escape(p["code"]) + (f" × {qty.normalize():f}" if qty != 1 else "")
+        if p.get("expiry_date"):
+            text += f" (val. {date.fromisoformat(p['expiry_date']):%d/%m/%Y})"
+        parts.append(text)
+    return f"<br/><font size='6.5'>Lote/Série: {'; '.join(parts)}</font>"
 
 
 def _hash4(doc: SalesDocument) -> str:
@@ -175,7 +191,7 @@ def build_document_pdf(
         data.append([
             Paragraph(str(ln.line_no), CELL),
             Paragraph(ln.item_code, CELL),
-            Paragraph(ln.description, CELL),
+            Paragraph(ln.description + _lots_text(ln), CELL),
             Paragraph(f"{ln.quantity:g}", CELLR),
             Paragraph(ln.unit_code, CELL),
             Paragraph(_money(ln.unit_price), CELLR),

@@ -25,11 +25,14 @@ from app.models.hr import (
 from app.models.identity import Permission, Role, User, UserCompanyRole, role_permissions
 from app.models.idempotency import IdempotencyKey
 from app.models.inventory import (
+    LotBalance,
     PhysicalCount,
     PhysicalCountLine,
     StockBalance,
+    StockLot,
     StockMovement,
     StockMovementLine,
+    StockMovementLot,
     StockReservation,
     StockTransfer,
     StockTransferLine,
@@ -135,7 +138,10 @@ __all__ = [
     "CustomerReturnLine",
     "Salesperson",
     "Supplier",
+    "LotBalance",
     "StockBalance",
+    "StockLot",
+    "StockMovementLot",
     "StockMovement",
     "StockMovementLine",
     "StockReservation",

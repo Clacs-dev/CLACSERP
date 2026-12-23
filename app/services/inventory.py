@@ -27,7 +27,7 @@ from app.models import (
     Warehouse,
 )
 from app.models.base import utcnow
-from app.services import audit
+from app.services import audit, lots
 from app.services.lookup import ensure_unique_code, get_in_company
 from app.services.series import allocate_number, ensure_series
 
@@ -122,8 +122,10 @@ def _balance(db: Session, ctx: CompanyContext, warehouse_id: str, item_id: str) 
     return bal
 
 
-def available(bal: StockBalance) -> Decimal:
-    return bal.quantity - bal.reserved
+def available(bal: StockBalance, unusable: Decimal = ZERO) -> Decimal:
+    """Físico − reservado − lotes que não se podem vender (`lots.unusable`)."""
+    free = bal.quantity - bal.reserved - unusable
+    return max(ZERO, free) if unusable else free
 
 
 def _apply(bal: StockBalance, direction: int, qty: Decimal, unit_cost: Decimal, item_code: str) -> Decimal:
@@ -196,8 +198,13 @@ def create_movement(db: Session, ctx: CompanyContext, data) -> StockMovement:
             raise AppError("inventory.bad_quantity", f"{item.code}: a quantidade tem de ser positiva.", 422, f"lines.{i}.quantity")
         if direction > 0 and (ln.unit_cost is None or ln.unit_cost < 0):
             raise AppError("inventory.cost_required", f"{item.code}: a entrada exige custo unitário.", 422, f"lines.{i}.unit_cost")
+        field = f"lines.{i}.lots"
+        picks = lots.check(item, ln.quantity, getattr(ln, "lots", None), field=field,
+                           required=direction > 0 or item.tracking == "serial")
+        if direction > 0:
+            lots.check_new(db, item, picks, field=field)
         mov.lines.append(StockMovementLine(
-            item_id=item.id, direction=direction, quantity=ln.quantity, unit_cost=ln.unit_cost or ZERO,
+            item_id=item.id, direction=direction, quantity=ln.quantity, unit_cost=ln.unit_cost or ZERO, lots=picks,
         ))
     db.add(mov)
     db.flush()
@@ -214,6 +221,7 @@ def confirm_movement(db: Session, ctx: CompanyContext, mov: StockMovement) -> St
     for ln in mov.lines:
         bal = _balance(db, ctx, mov.warehouse_id, ln.item_id)
         ln.unit_cost = _apply(bal, ln.direction, ln.quantity, ln.unit_cost, items[ln.item_id].code)
+        lots.move(db, ctx, items[ln.item_id], mov.warehouse_id, ln, ln.lots, sale=mov.movement_type == "out")
     allocated = allocate_number(
         db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "MOV", mov.movement_date.year), ctx.company.id
     )
@@ -244,7 +252,8 @@ def _auto_reserve(db: Session, ctx: CompanyContext, warehouse_id: str, item_id: 
                   source_document_id: str, source_line_id: str | None, source_ref: str | None) -> None:
     """Reserva até ao disponível (best-effort): nunca impede a encomenda — reserva o que houver."""
     bal = _balance(db, ctx, warehouse_id, item_id)
-    take = min(qty, available(bal))
+    unusable = lots.unusable(db, ctx.company.id, warehouse_id, item_id).get((warehouse_id, item_id), ZERO)
+    take = min(qty, available(bal, unusable))
     if take <= 0:
         return
     bal.reserved = bal.reserved + take
@@ -284,20 +293,22 @@ def _release_for_delivery(db: Session, ctx: CompanyContext, warehouse_id: str, s
 # ---------------------------------------------------------------------------
 # Transferências entre armazéns (com trânsito)
 # ---------------------------------------------------------------------------
-def _move(db: Session, ctx: CompanyContext, warehouse_id: str, item_id: str, direction: int, qty: Decimal,
-          unit_cost: Decimal, item_code: str, source_ref: str) -> Decimal:
+def _move(db: Session, ctx: CompanyContext, warehouse_id: str, item: Item, direction: int, qty: Decimal,
+          unit_cost: Decimal, picks: list | None, source_ref: str) -> StockMovementLine:
     """Movimento de stock gerado por transferência (sem numeração própria; referencia a transferência)."""
-    bal = _balance(db, ctx, warehouse_id, item_id)
-    used = _apply(bal, direction, qty, unit_cost, item_code)
+    bal = _balance(db, ctx, warehouse_id, item.id)
+    used = _apply(bal, direction, qty, unit_cost, item.code)
     mov = StockMovement(
         tenant_id=ctx.company.tenant_id, company_id=ctx.company.id,
         movement_type="transfer_in" if direction > 0 else "transfer_out", status="confirmed",
         warehouse_id=warehouse_id, movement_date=today(), source_type="transfer", source_ref=source_ref,
         confirmed_at=utcnow(), confirmed_by=ctx.user.id, created_by=ctx.user.id,
     )
-    mov.lines.append(StockMovementLine(item_id=item_id, direction=direction, quantity=qty, unit_cost=used))
+    line = StockMovementLine(item_id=item.id, direction=direction, quantity=qty, unit_cost=used)
+    lots.move(db, ctx, item, warehouse_id, line, picks)
+    mov.lines.append(line)
     db.add(mov)
-    return used
+    return line
 
 
 def create_transfer(db: Session, ctx: CompanyContext, data) -> StockTransfer:
@@ -315,7 +326,8 @@ def create_transfer(db: Session, ctx: CompanyContext, data) -> StockTransfer:
         item = _stockable_item(db, ctx, ln.item_id, f"lines.{i}.item_id")
         if ln.quantity <= 0:
             raise AppError("inventory.bad_quantity", f"{item.code}: a quantidade tem de ser positiva.", 422, f"lines.{i}.quantity")
-        transfer.lines.append(StockTransferLine(item_id=item.id, quantity=ln.quantity))
+        picks = lots.check(item, ln.quantity, ln.lots, required=item.tracking == "serial", field=f"lines.{i}.lots")
+        transfer.lines.append(StockTransferLine(item_id=item.id, quantity=ln.quantity, lots=picks))
     db.add(transfer)
     db.flush()
     _log(db, ctx, "create", "stock_transfer", transfer.id, {"source": src.id, "dest": dst.id, "lines": len(transfer.lines)})
@@ -331,10 +343,10 @@ def dispatch_transfer(db: Session, ctx: CompanyContext, transfer: StockTransfer)
     ref = f"TRF {transfer.id[:8]}"
     items = {ln.item_id: _stockable_item(db, ctx, ln.item_id, "lines.item_id") for ln in transfer.lines}
     for ln in transfer.lines:
-        code = items[ln.item_id].code
-        cost = _move(db, ctx, transfer.source_warehouse_id, ln.item_id, -1, ln.quantity, ZERO, code, ref)
-        ln.unit_cost = cost  # guarda o custo que sai da origem para o levar ao destino
-        _move(db, ctx, transit.id, ln.item_id, 1, ln.quantity, cost, code, ref)
+        item = items[ln.item_id]
+        out = _move(db, ctx, transfer.source_warehouse_id, item, -1, ln.quantity, ZERO, ln.lots, ref)
+        ln.unit_cost, ln.lots = out.unit_cost, out.lots  # custo e lotes que saem da origem para os levar ao destino
+        _move(db, ctx, transit.id, item, 1, ln.quantity, ln.unit_cost, ln.lots, ref)
     allocated = allocate_number(
         db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "TRF", transfer.transfer_date.year), ctx.company.id
     )
@@ -353,9 +365,9 @@ def receive_transfer(db: Session, ctx: CompanyContext, transfer: StockTransfer) 
     ref = transfer.doc_number or f"TRF {transfer.id[:8]}"
     items = {ln.item_id: _stockable_item(db, ctx, ln.item_id, "lines.item_id") for ln in transfer.lines}
     for ln in transfer.lines:
-        code = items[ln.item_id].code
-        _move(db, ctx, transit.id, ln.item_id, -1, ln.quantity, ln.unit_cost, code, ref)
-        _move(db, ctx, transfer.dest_warehouse_id, ln.item_id, 1, ln.quantity, ln.unit_cost, code, ref)
+        item = items[ln.item_id]
+        _move(db, ctx, transit.id, item, -1, ln.quantity, ln.unit_cost, ln.lots, ref)
+        _move(db, ctx, transfer.dest_warehouse_id, item, 1, ln.quantity, ln.unit_cost, ln.lots, ref)
     transfer.status, transfer.received_at = "received", utcnow()
     _log(db, ctx, "receive", "stock_transfer", transfer.id, {"doc_number": transfer.doc_number})
     return transfer
@@ -417,7 +429,9 @@ def on_sales_document_issued(db: Session, ctx: CompanyContext, doc) -> None:
             continue
         bal = _balance(db, ctx, wh.id, line.item_id)
         used = _apply(bal, -1, line.quantity, ZERO, item.code)
-        mov.lines.append(StockMovementLine(item_id=line.item_id, direction=-1, quantity=line.quantity, unit_cost=used))
+        out = StockMovementLine(item_id=line.item_id, direction=-1, quantity=line.quantity, unit_cost=used)
+        line.lots = lots.move(db, ctx, item, wh.id, out, line.lots, sale=True)
+        mov.lines.append(out)
         # Custo da mercadoria vendida (CMP) fixado na linha de venda, para a margem (§4.7).
         line.cost_amount = money(used * line.quantity)
         _release_for_delivery(db, ctx, wh.id, doc.source_document_id, line.item_id, line.quantity)
@@ -460,7 +474,10 @@ def on_sales_document_cancelled(db: Session, ctx: CompanyContext, doc) -> None:
         item = db.get(Item, ln.item_id)
         bal = _balance(db, ctx, original.warehouse_id, ln.item_id)
         _apply(bal, 1, ln.quantity, ln.unit_cost, item.code if item else ln.item_id)
-        rev.lines.append(StockMovementLine(item_id=ln.item_id, direction=1, quantity=ln.quantity, unit_cost=ln.unit_cost))
+        back = StockMovementLine(item_id=ln.item_id, direction=1, quantity=ln.quantity, unit_cost=ln.unit_cost)
+        # voltam os mesmos lotes que saíram (o artigo pode entretanto ter deixado de ser rastreado)
+        lots.move(db, ctx, item, original.warehouse_id, back, ln.lots if item and item.tracking != "none" else None)
+        rev.lines.append(back)
         # a quantidade volta à encomenda de origem: reservar de novo, best-effort
         _auto_reserve(db, ctx, original.warehouse_id, ln.item_id, ln.quantity, doc.source_document_id, None,
                       f"Anulação {doc.doc_number}") if doc.source_document_id else None
@@ -474,20 +491,23 @@ def on_sales_document_cancelled(db: Session, ctx: CompanyContext, doc) -> None:
 # ---------------------------------------------------------------------------
 # Entrada de stock a partir de Compras (recepção de mercadoria)
 # ---------------------------------------------------------------------------
-def stock_in(db: Session, ctx: CompanyContext, warehouse_id: str, lines: list[tuple[str, Decimal, Decimal]],
+def stock_in(db: Session, ctx: CompanyContext, warehouse_id: str, lines: list[tuple[str, Decimal, Decimal, list | None]],
              *, source_type: str, source_document_id: str, source_ref: str | None) -> StockMovement:
-    """Dá entrada de stock (entrada confirmada) e actualiza o custo médio. `lines`: (item_id, quantidade, custo)."""
+    """Dá entrada de stock (entrada confirmada) e actualiza o custo médio. `lines`: (item_id, quantidade, custo, lotes).
+    Não aceita lotes já expirados."""
     mov = StockMovement(
         tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, movement_type="in", status="confirmed",
         warehouse_id=warehouse_id, movement_date=today(), source_type=source_type,
         source_document_id=source_document_id, source_ref=source_ref, confirmed_at=utcnow(),
         confirmed_by=ctx.user.id, created_by=ctx.user.id,
     )
-    for item_id, qty, cost in lines:
+    for item_id, qty, cost, picks in lines:
         item = db.get(Item, item_id)
         bal = _balance(db, ctx, warehouse_id, item_id)
         _apply(bal, 1, qty, cost, item.code if item else item_id)
-        mov.lines.append(StockMovementLine(item_id=item_id, direction=1, quantity=qty, unit_cost=cost))
+        line = StockMovementLine(item_id=item_id, direction=1, quantity=qty, unit_cost=cost)
+        lots.move(db, ctx, item, warehouse_id, line, picks, refuse_expired=True)
+        mov.lines.append(line)
     allocated = allocate_number(
         db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "MOV", mov.movement_date.year), ctx.company.id
     )
@@ -496,21 +516,23 @@ def stock_in(db: Session, ctx: CompanyContext, warehouse_id: str, lines: list[tu
     return mov
 
 
-def stock_out(db: Session, ctx: CompanyContext, warehouse_id: str, lines: list[tuple[str, Decimal]],
+def stock_out(db: Session, ctx: CompanyContext, warehouse_id: str, lines: list[tuple[str, Decimal, list | None]],
               *, source_type: str, source_document_id: str, source_ref: str | None) -> StockMovement:
-    """Dá saída de stock (saída confirmada ao custo médio). `lines`: (item_id, quantidade). Bloqueia negativo.
-    Devolve o movimento, cujas linhas levam o custo médio usado (para valorizar a saída)."""
+    """Dá saída de stock (saída confirmada ao custo médio). `lines`: (item_id, quantidade, lotes). Bloqueia negativo.
+    Devolve o movimento, cujas linhas levam o custo médio e os lotes usados."""
     mov = StockMovement(
         tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, movement_type="out", status="confirmed",
         warehouse_id=warehouse_id, movement_date=today(), source_type=source_type,
         source_document_id=source_document_id, source_ref=source_ref, confirmed_at=utcnow(),
         confirmed_by=ctx.user.id, created_by=ctx.user.id,
     )
-    for item_id, qty in lines:
+    for item_id, qty, picks in lines:
         item = db.get(Item, item_id)
         bal = _balance(db, ctx, warehouse_id, item_id)
         used = _apply(bal, -1, qty, bal.avg_cost, item.code if item else item_id)
-        mov.lines.append(StockMovementLine(item_id=item_id, direction=-1, quantity=qty, unit_cost=used))
+        line = StockMovementLine(item_id=item_id, direction=-1, quantity=qty, unit_cost=used)
+        lots.move(db, ctx, item, warehouse_id, line, picks)
+        mov.lines.append(line)
     allocated = allocate_number(
         db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "MOV", mov.movement_date.year), ctx.company.id
     )
@@ -540,7 +562,9 @@ def create_count(db: Session, ctx: CompanyContext, data) -> PhysicalCount:
         bal = db.scalar(select(StockBalance).where(
             StockBalance.company_id == ctx.company.id, StockBalance.warehouse_id == wh.id,
             StockBalance.item_id == item.id))
-        count.lines.append(PhysicalCountLine(item_id=item.id, system_qty=bal.quantity if bal else ZERO))
+        count.lines.append(PhysicalCountLine(
+            item_id=item.id, system_qty=bal.quantity if bal else ZERO,
+            system_lots=lots.snapshot(db, wh.id, item.id) if item.tracking != "none" else None))
     db.add(count)
     db.flush()
     _log(db, ctx, "create", "physical_count", count.id, {"warehouse_id": wh.id, "lines": len(count.lines)})
@@ -557,6 +581,10 @@ def record_counts(db: Session, ctx: CompanyContext, count: PhysicalCount, entrie
             raise AppError("inventory.count_item", "Artigo que não faz parte desta contagem.", 422, "item_id")
         if e.counted_qty < 0:
             raise AppError("inventory.bad_quantity", "A quantidade contada não pode ser negativa.", 422, "counted_qty")
+        item = db.get(Item, e.item_id)
+        picks = lots.check(item, e.counted_qty, e.lots, required=True)
+        lots.check_new(db, item, picks)
+        line.lots = (picks or []) if item.tracking != "none" else None
         line.counted_qty = e.counted_qty
         line.difference = e.counted_qty - line.system_qty
         line.counted_by = ctx.user.id
@@ -566,12 +594,31 @@ def record_counts(db: Session, ctx: CompanyContext, count: PhysicalCount, entrie
     return count
 
 
+def _count_changes(line: PhysicalCountLine) -> list[tuple[int, Decimal, list | None]]:
+    """Acertos de uma linha contada: (sentido, quantidade, lotes). Nos artigos rastreados compara lote a lote,
+    porque a quantidade total pode bater certo com os lotes trocados."""
+    if line.counted_qty is None:
+        return []
+    if line.lots is None:
+        return [(1 if line.difference > 0 else -1, abs(line.difference), None)] if line.difference else []
+    before = {p["code"]: p for p in line.system_lots or []}
+    after = {p["code"]: p for p in line.lots}
+    ups, downs = [], []
+    for code in dict.fromkeys([*after, *before]):
+        delta = (Decimal(after[code]["quantity"]) if code in after else ZERO) - (
+            Decimal(before[code]["quantity"]) if code in before else ZERO)
+        if delta:
+            (ups if delta > 0 else downs).append({**(after.get(code) or before[code]), "quantity": str(abs(delta))})
+    # primeiro as entradas: numa troca de lotes o saldo total nunca passa por um valor inferior ao real
+    return [(sign, lots.total(picks), picks) for sign, picks in ((1, ups), (-1, downs)) if picks]
+
+
 def approve_count(db: Session, ctx: CompanyContext, count: PhysicalCount) -> PhysicalCount:
     if count.status == "approved":
         return count
     if count.status != "draft":
         raise AppError("inventory.count_state", "Só se aprova uma contagem aberta.", 409)
-    diffs = [l for l in count.lines if l.counted_qty is not None and l.difference != 0]
+    diffs = [l for l in count.lines if _count_changes(l)]
     # §12.2: quem registou quantidades com diferença não aprova o acerto (registos antigos: quem abriu a contagem)
     if any((l.counted_by or count.created_by) == ctx.user.id for l in diffs):
         raise AppError("inventory.segregation", "Quem regista a contagem não pode aprovar o acerto.", 409)
@@ -585,10 +632,11 @@ def approve_count(db: Session, ctx: CompanyContext, count: PhysicalCount) -> Phy
         for line in diffs:
             item = db.get(Item, line.item_id)
             bal = _balance(db, ctx, count.warehouse_id, line.item_id)
-            direction = 1 if line.difference > 0 else -1
-            qty = abs(line.difference)
-            used = _apply(bal, direction, qty, bal.avg_cost, item.code if item else line.item_id)
-            mov.lines.append(StockMovementLine(item_id=line.item_id, direction=direction, quantity=qty, unit_cost=used))
+            for direction, qty, picks in _count_changes(line):
+                used = _apply(bal, direction, qty, bal.avg_cost, item.code if item else line.item_id)
+                fix = StockMovementLine(item_id=line.item_id, direction=direction, quantity=qty, unit_cost=used)
+                lots.move(db, ctx, item, count.warehouse_id, fix, picks)
+                mov.lines.append(fix)
         allocated = allocate_number(
             db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "MOV", count.count_date.year), ctx.company.id)
         mov.number, mov.doc_number = allocated.number, allocated.formatted

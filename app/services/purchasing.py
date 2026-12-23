@@ -29,7 +29,7 @@ from app.models import (
     TaxCode,
 )
 from app.models.base import utcnow
-from app.services import accounts, archive, audit, events, exchange, inventory
+from app.services import accounts, archive, audit, events, exchange, inventory, lots
 from app.services.lookup import ensure_unique_code, get_in_company
 from app.services.series import allocate_number, ensure_series
 
@@ -254,6 +254,7 @@ def create_receipt(db: Session, ctx: CompanyContext, order: PurchaseOrder, data)
         notes=data.notes, created_by=ctx.user.id,
     )
     # linhas pedidas, ou o que falta receber em toda a encomenda
+    picks_by_line = {ln.order_line_id: ln.lots for ln in data.lines}
     requested = {ln.order_line_id: ln.quantity for ln in data.lines} if data.lines else {
         l.id: l.quantity - l.qty_received for l in order.lines if l.quantity - l.qty_received > 0
     }
@@ -267,8 +268,11 @@ def create_receipt(db: Session, ctx: CompanyContext, order: PurchaseOrder, data)
         if qty > remaining:
             raise AppError("purchasing.over_receipt",
                            f"{src.item_code}: a receber {qty} excede o pendente {remaining}.", 409)
+        item = db.get(Item, src.item_id)
+        picks = lots.check(item, qty, picks_by_line.get(line_id), required=True)
+        lots.check_new(db, item, picks, refuse_expired=True)
         receipt.lines.append(GoodsReceiptLine(
-            order_line_id=src.id, item_id=src.item_id, quantity=qty,
+            order_line_id=src.id, item_id=src.item_id, quantity=qty, lots=picks,
             # o stock valoriza-se em moeda base
             unit_cost=money(src.unit_price * (Decimal(1) - src.discount_pct / Decimal(100)) * order.exchange_rate),
         ))
@@ -295,7 +299,7 @@ def confirm_receipt(db: Session, ctx: CompanyContext, receipt: GoodsReceipt) -> 
     # entra no stock ao custo da compra (líquido de desconto)
     inventory.stock_in(
         db, ctx, receipt.warehouse_id,
-        [(ln.item_id, ln.quantity, ln.unit_cost) for ln in receipt.lines],
+        [(ln.item_id, ln.quantity, ln.unit_cost, ln.lots) for ln in receipt.lines],
         source_type="purchase", source_document_id=receipt.id, source_ref=order.doc_number,
     )
     allocated = allocate_number(db, _series(db, ctx, "VGR", receipt.receipt_date.year), ctx.company.id)
@@ -504,6 +508,7 @@ def create_return(db: Session, ctx: CompanyContext, data) -> PurchaseReturn:
             item_id=item.id, item_code=item.code, description=ln.description or item.description,
             quantity=ln.quantity, unit_price=ln.unit_price, tax_code_id=tax.id, tax_rate=tax.rate,
             base_amount=base, tax_amount=tax_amount, line_total=base + tax_amount,
+            lots=lots.check(item, ln.quantity, ln.lots, required=item.tracking == "serial", field=f"lines.{i}.lots"),
         ))
     ret.tax_base = money(sum((l.base_amount for l in ret.lines), ZERO))
     ret.tax_total = money(sum((l.tax_amount for l in ret.lines), ZERO))
@@ -521,11 +526,13 @@ def confirm_return(db: Session, ctx: CompanyContext, ret: PurchaseReturn) -> Pur
         raise AppError("purchasing.return_state", "Só se confirma uma devolução em rascunho.", 409)
     # saída de stock (bloqueia se não houver existências suficientes)
     movement = inventory.stock_out(
-        db, ctx, ret.warehouse_id, [(l.item_id, l.quantity) for l in ret.lines],
+        db, ctx, ret.warehouse_id, [(l.item_id, l.quantity, l.lots) for l in ret.lines],
         source_type="purchase_return", source_document_id=ret.id, source_ref=ret.doc_number or "Devolução a fornecedor",
     )
     db.flush()
     ret.stock_movement_id = movement.id
+    for line, moved in zip(ret.lines, movement.lines, strict=True):
+        line.lots = moved.lots
     # ao câmbio da factura devolvida, para anular exactamente o que ela lançou
     source = db.get(PurchaseInvoice, ret.invoice_id) if ret.invoice_id else None
     rate = exchange.document_rate(db, ctx.company, ret.currency,

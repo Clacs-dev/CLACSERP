@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from app.schemas.common import ORMModel
+from app.schemas.lots import LotIn, LotOut
 
 Code = Annotated[str, Field(min_length=1, max_length=30, pattern=r"^[A-Za-z0-9_.\-]+$")]
 Qty = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=4)]
@@ -37,7 +38,72 @@ class StockBalanceOut(ORMModel):
     quantity: Decimal
     reserved: Decimal
     avg_cost: Decimal
-    available: Decimal
+    unusable: Decimal  # em lotes expirados ou bloqueados
+    available: Decimal  # físico − reservado − não utilizável
+
+
+# ---------- Lotes e números de série ----------
+class LotWarehouseOut(BaseModel):
+    warehouse_id: str
+    quantity: Decimal
+
+
+class StockLotOut(BaseModel):
+    id: str
+    item_id: str
+    item_code: str
+    code: str
+    expiry_date: date | None
+    manufactured_on: date | None
+    status: str
+    block_reason: str | None
+    expired: bool
+    quantity: Decimal
+    warehouses: list[LotWarehouseOut]
+
+
+class LotReasonIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=300)
+
+
+class LotExpiryIn(LotReasonIn):
+    expiry_date: date
+
+
+class LotTraceRow(BaseModel):
+    movement_id: str
+    doc_number: str | None
+    date: date
+    movement_type: str
+    source_type: str
+    source_ref: str | None
+    source_document_id: str | None
+    warehouse_id: str
+    direction: int
+    quantity: Decimal
+    party_type: str | None  # customer, supplier
+    party_id: str | None
+    party_name: str | None
+
+
+class LotTraceOut(BaseModel):
+    lot: StockLotOut
+    movements: list[LotTraceRow]
+
+
+class ExpiryAlertOut(BaseModel):
+    lot_id: str
+    code: str
+    item_id: str
+    item_code: str
+    description: str
+    warehouse_id: str
+    quantity: Decimal
+    value: Decimal
+    expiry_date: date
+    days_left: int
+    expired: bool
+    status: str
 
 
 # ---------- Movimentos ----------
@@ -45,6 +111,7 @@ class MovementLineIn(BaseModel):
     item_id: str
     quantity: Qty
     unit_cost: Cost | None = None
+    lots: list[LotIn] = Field(default=[], max_length=1000)
 
 
 class MovementIn(BaseModel):
@@ -61,6 +128,7 @@ class MovementLineOut(ORMModel):
     direction: int
     quantity: Decimal
     unit_cost: Decimal
+    lots: list[LotOut] | None = None
 
 
 class MovementOut(ORMModel):
@@ -83,6 +151,7 @@ class MovementOut(ORMModel):
 class TransferLineIn(BaseModel):
     item_id: str
     quantity: Qty
+    lots: list[LotIn] = Field(default=[], max_length=1000)
 
 
 class TransferIn(BaseModel):
@@ -98,6 +167,7 @@ class TransferLineOut(ORMModel):
     item_id: str
     quantity: Decimal
     unit_cost: Decimal
+    lots: list[LotOut] | None = None
 
 
 class TransferOut(ORMModel):
@@ -139,6 +209,7 @@ class CountIn(BaseModel):
 class CountEntryIn(BaseModel):
     item_id: str
     counted_qty: Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=4)]
+    lots: list[LotIn] = Field(default=[], max_length=1000)
 
 
 class CountRecordIn(BaseModel):
@@ -152,6 +223,8 @@ class CountLineOut(ORMModel):
     counted_qty: Decimal | None
     counted_by: str | None
     difference: Decimal
+    system_lots: list[LotOut] | None = None
+    lots: list[LotOut] | None = None
 
 
 class CountOut(ORMModel):

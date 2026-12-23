@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field
 
 from app.schemas.common import ORMModel
+from app.schemas.lots import LotIn, LotOut
 
 Qty = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=4)]
 Price = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=4)]
@@ -21,6 +22,8 @@ class SalesLineIn(BaseModel):
     retention_rate: Pct | None = Field(default=None, description="Retenção na fonte (%); omitido: a do artigo")
     description: str | None = Field(default=None, max_length=300)
     source_line_id: str | None = None
+    lots: list[LotIn] = Field(default=[], max_length=1000,
+                              description="Só na guia (GR). Omitido: saem primeiro os lotes que expiram antes")
 
 
 class SalesDocumentIn(BaseModel):
@@ -47,6 +50,7 @@ class SalesDocumentIn(BaseModel):
 class ConvertLineIn(BaseModel):
     source_line_id: str
     quantity: Qty
+    lots: list[LotIn] = Field(default=[], max_length=1000)
 
 
 class ConvertIn(BaseModel):
@@ -95,6 +99,7 @@ class SalesLineOut(ORMModel):
     qty_delivered: Decimal
     qty_invoiced: Decimal
     qty_credited: Decimal
+    lots: list[LotOut] | None = None
 
 
 class TaxSummary(BaseModel):
@@ -213,6 +218,8 @@ class CustomerReturnIn(BaseModel):
 class InspectLineIn(BaseModel):
     line_id: str = Field(description="Linha da devolução")
     accepted_quantity: AcceptQty
+    lots: list[LotIn] = Field(default=[], max_length=1000,
+                              description="Omitido: os da guia de origem, quando não há dúvida sobre quais voltam")
 
 
 class InspectIn(BaseModel):

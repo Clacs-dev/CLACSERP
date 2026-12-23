@@ -2,13 +2,14 @@
 
 MVP: armazéns, existências por armazém (físico/reservado), movimentos (entrada/saída/ajuste),
 reservas e transferências entre armazéns com trânsito. Valorização por custo médio ponderado
-(o `avg_cost` vive no saldo). Lotes, números de série, FIFO e inventário físico ficam para a Fase 2b.
+(o `avg_cost` vive no saldo). Os artigos rastreados têm ainda saldo por lote ou número de série.
+As linhas guardam em `lots` os lotes indicados e, depois de confirmadas, os que saíram ou entraram.
 """
 
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin, VersionMixin
@@ -78,7 +79,47 @@ class StockMovementLine(IdMixin, Base):
     quantity: Mapped[Decimal] = mapped_column(DecimalType(18, 4), nullable=False)
     unit_cost: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
 
+    lots: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
+
     movement: Mapped[StockMovement] = relationship(back_populates="lines")
+    lot_moves: Mapped[list["StockMovementLot"]] = relationship(cascade="all, delete-orphan")
+
+
+class StockLot(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
+    """Lote de um artigo, ou número de série (um lote de uma unidade). Bloqueado: existe mas não se vende."""
+
+    __tablename__ = "inventory_lots"
+    __table_args__ = (UniqueConstraint("company_id", "item_id", "code", name="uq_inventory_lots_item_code"),)
+
+    item_id: Mapped[str] = mapped_column(String(36), ForeignKey("items.id"), nullable=False, index=True)
+    code: Mapped[str] = mapped_column(String(60), nullable=False)
+    expiry_date: Mapped[date | None] = mapped_column(Date, index=True)
+    manufactured_on: Mapped[date | None] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)  # active, blocked
+    block_reason: Mapped[str | None] = mapped_column(String(300))
+
+
+class LotBalance(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
+    """Saldo de um lote num armazém. A soma por artigo é igual ao `quantity` do StockBalance."""
+
+    __tablename__ = "inventory_lot_balances"
+    __table_args__ = (UniqueConstraint("warehouse_id", "lot_id", name="uq_inventory_lot_balances_wh_lot"),)
+
+    warehouse_id: Mapped[str] = mapped_column(String(36), ForeignKey("inventory_warehouses.id"), nullable=False)
+    item_id: Mapped[str] = mapped_column(String(36), ForeignKey("items.id"), nullable=False, index=True)
+    lot_id: Mapped[str] = mapped_column(String(36), ForeignKey("inventory_lots.id"), nullable=False, index=True)
+    quantity: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
+
+
+class StockMovementLot(IdMixin, Base):
+    """Lote movimentado por uma linha confirmada: é o que permite seguir um lote do fornecedor ao cliente."""
+
+    __tablename__ = "inventory_movement_lots"
+
+    movement_line_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("inventory_movement_lines.id", ondelete="CASCADE", name="fk_inventory_movement_lots_line"), nullable=False, index=True)
+    lot_id: Mapped[str] = mapped_column(String(36), ForeignKey("inventory_lots.id"), nullable=False, index=True)
+    quantity: Mapped[Decimal] = mapped_column(DecimalType(18, 4), nullable=False)
 
 
 class StockReservation(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
@@ -123,6 +164,7 @@ class StockTransferLine(IdMixin, Base):
     item_id: Mapped[str] = mapped_column(String(36), ForeignKey("items.id"), nullable=False, index=True)
     quantity: Mapped[Decimal] = mapped_column(DecimalType(18, 4), nullable=False)
     unit_cost: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
+    lots: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
 
     transfer: Mapped[StockTransfer] = relationship(back_populates="lines")
 
@@ -157,5 +199,7 @@ class PhysicalCountLine(IdMixin, Base):
     counted_qty: Mapped[Decimal | None] = mapped_column(DecimalType(18, 4))
     counted_by: Mapped[str | None] = mapped_column(String(36))  # quem registou: não pode aprovar o acerto
     difference: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
+    system_lots: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
+    lots: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
 
     count: Mapped[PhysicalCount] = relationship(back_populates="lines")
