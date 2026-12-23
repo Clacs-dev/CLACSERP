@@ -46,6 +46,7 @@ def create_refresh_token(user_id: str, tenant_id: str) -> tuple[str, int]:
 def decode_access_token(token: str) -> dict:
     return jwt.decode(token, get_settings().secret_key, algorithms=[ALGORITHM])
 
+ 
 
 def create_action_token(user_id: str, purpose: str, expires_hours: int) -> str:
     """Token assinado de uso único-ish para convite/reposição (purpose = 'invite' | 'reset')."""
