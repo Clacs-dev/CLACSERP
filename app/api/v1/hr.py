@@ -136,6 +136,12 @@ def get_run(rid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends
     return _run(db, ctx, rid)
 
 
+@router.post("/payroll-runs/{rid}/recalculate", response_model=RunOut,
+             summary="Refazer os recibos com os dados actuais (rascunho ou anulado)")
+def recalculate_run(rid: str, ctx: CompanyContext = Depends(PAY), db: Session = Depends(get_db)):
+    return _commit(db, svc.recalculate_run(db, ctx, _run(db, ctx, rid)))
+
+
 @router.get("/payroll-runs/{rid}/payslips/{pid}/pdf", summary="Recibo de vencimento em PDF")
 def payslip_pdf(rid: str, pid: str, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
     run = _run(db, ctx, rid)

@@ -255,14 +255,28 @@ A dívida vencida de clientes sem promessa **não entra no saldo**: aparece em `
 | Colaboradores | `GET/POST /hr/employees`, `GET/PATCH .../{id}`, `PUT .../{id}/components` |
 | Componentes salariais | `GET/POST /hr/components`, `PATCH .../{id}` |
 | Processamento salarial | `GET/POST /hr/payroll-runs`, `GET .../{id}`, `POST .../approve`, `.../close`, `.../cancel` |
+| Refazer os recibos | `POST /hr/payroll-runs/{id}/recalculate` |
+| Contratos | `GET/POST /hr/contracts`, `POST .../{id}/renew`, `.../end` |
+| Feriados | `GET/POST /hr/holidays`, `DELETE .../{id}` |
+| Férias e ausências | `GET/POST /hr/leaves`, `POST .../{id}/decision`, `.../cancel` |
+| Saldo de férias | `GET /hr/employees/{id}/vacation-balance?year=`, `PUT .../vacation-balance/{year}` |
+| Assiduidade | `GET/PUT /hr/attendance`, `DELETE .../{id}`, `GET /hr/attendance/summary?year=&month=` |
+| Avaliação de desempenho | `GET/POST /hr/appraisals`, `PUT .../{id}`, `POST .../close` |
+| Formação | `GET/POST /hr/trainings`, `PUT .../{id}`, `PUT .../participants`, `POST .../complete`, `.../cancel`, `GET /hr/certificates` |
 | Recibo de vencimento (PDF) | `GET /hr/payroll-runs/{id}/payslips/{payslip_id}/pdf` |
 
 **Como funciona:**
 - Cada **colaborador** tem salário base e **componentes** atribuídos (abonos/descontos), cada um com valor **fixo** ou **percentagem do salário base**.
 - O **processamento mensal** gera um recibo por colaborador activo: **ilíquido** = base + abonos, **descontos** = soma dos descontos, **líquido** = ilíquido − descontos; com os totais do processamento.
-- Ciclo do processamento: rascunho → aprovado → fechado (cancelável enquanto não fechado); um mês não se processa duas vezes.
+- Ciclo do processamento: rascunho → aprovado → fechado (cancelável enquanto não fechado); um mês não se processa duas vezes. Em rascunho ou anulado, `recalculate` refaz os recibos com os dados actuais e deixa-o em rascunho.
+- **Contratos:** havendo contrato, o salário base e o tipo vêm dele e deixam de se mudar na ficha. Um aumento faz-se com `renew` e `start_date`, e o anterior fica no histórico. `GET /hr/contracts?expiring_in_days=30` mostra os que acabam até lá, ou já caducaram, sem renovação. Um contrato caducado continua a entrar nos salários até ser terminado com `end`; um terminado deixa de entrar no mês seguinte. **O mês de entrada, de saída ou de aumento não é proporcional**: vale o contrato mais recente desse mês, por inteiro.
+- **Férias e ausências:** contam-se dias de trabalho, segundo o horário do colaborador (`work_days`) e os feriados registados **antes** do pedido. As férias não passam do saldo do ano. Depois de aprovadas, as ausências não pagas entram no recibo como desconto proporcional (`FALTAS`) e os componentes em percentagem incidem sobre o que sobra. Uma ausência não paga não muda um mês cujos salários já foram aprovados.
+- **Assiduidade:** uma presença por colaborador e dia; o resumo dá presenças, ausências, faltas por explicar e horas extra. É só informação: **nem as faltas por explicar nem as horas extra mexem no salário**.
+- **Formação:** `GET /hr/certificates` mostra os certificados a caducar.
 
-**Ainda não incluído (Fase 7b):** assiduidade/férias/ausências, tabelas legais de IRT/INSS, integração automática com a Contabilidade e a Tesouraria e avaliação/formação.
+> ⚠️ Por validar com a Lei Geral do Trabalho: 22 dias de férias, que ausências se pagam, a fórmula do desconto por falta e os limites de duração e renovação dos contratos (que o sistema não verifica).
+
+**Ainda não incluído (Fase 7b):** tabelas legais de IRT/INSS, pagamento de horas extra e integração automática com a Contabilidade e a Tesouraria.
 
 ### Fase 8 — Integrações e BI
 

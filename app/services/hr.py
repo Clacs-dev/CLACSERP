@@ -36,7 +36,7 @@ def _log(db, ctx, action, entity, entity_id, changes=None, reason=None):
 # ---------------------------------------------------------------------------
 def create_employee(db: Session, ctx: CompanyContext, data) -> Employee:
     ensure_unique_code(db, Employee, ctx.company.id, data.code, "colaborador")
-    emp = Employee(tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, created_by=ctx.user.id, **data.model_dump())
+    emp = Employee(tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, created_by=ctx.user.id, **data.model_dump(exclude_none=True))
     db.add(emp)
     db.flush()
     _log(db, ctx, "create", "employee", emp.id, {"code": emp.code})
@@ -44,8 +44,14 @@ def create_employee(db: Session, ctx: CompanyContext, data) -> Employee:
 
 
 def update_employee(db: Session, ctx: CompanyContext, emp: Employee, data) -> Employee:
+    from app.services import hr_contracts  # aqui, porque os contratos também usam este módulo
+
     ensure_unique_code(db, Employee, ctx.company.id, data.code, "colaborador", exclude_id=emp.id)
+    if (data.base_salary, data.contract_type) != (emp.base_salary, emp.contract_type) and hr_contracts.contracts_of(db, emp.id):
+        raise AppError("hr.salary_by_contract", "O salário e o tipo vêm do contrato: altere-os renovando o contrato.", 409, "base_salary")
     for f, v in data.model_dump().items():
+        if v is None and f in ("work_days", "daily_hours", "vacation_days"):
+            continue
         setattr(emp, f, v)
     emp.updated_by = ctx.user.id
     _log(db, ctx, "update", "employee", emp.id, {"code": emp.code})
@@ -91,17 +97,35 @@ def _component_amount(method: str, value: Decimal, base: Decimal) -> Decimal:
     return money(value) if method == "fixed" else money(base * value / Decimal(100))
 
 
-def _build_payslip(db: Session, emp: Employee) -> Payslip:
-    base = money(emp.base_salary)
+def _build_payslip(db: Session, emp: Employee, year: int, month: int) -> Payslip | None:
+    """Recibo do mês; None se o último contrato do colaborador foi terminado antes do mês começar."""
+    from app.services import hr_contracts, hr_time
+
+    first, last = hr_time.month_range(year, month)
+    contract = hr_contracts.in_force(db, emp.id, first, last)
+    if contract is None:
+        past = [c for c in hr_contracts.contracts_of(db, emp.id) if c.start_date <= last]
+        contract = past[-1] if past else None  # caducado sem renovação: continua a pagar-se até alguém decidir
+        if contract is not None and contract.ended_on:
+            return None
+    base = money(contract.base_salary if contract else emp.base_salary)
     slip = Payslip(employee_id=emp.id, employee_code=emp.code, employee_name=emp.full_name, base_salary=base)
     slip.lines.append(PayslipLine(code="BASE", name="Salário base", kind="base", amount=base))
     gross, deductions = base, ZERO
+    unpaid, month_days = hr_time.unpaid_days(db, emp, year, month)
+    if unpaid and base:
+        # desconto proporcional aos dias de trabalho do mês; as percentagens incidem sobre o que sobra. A VALIDAR (LGT)
+        away = money(base * unpaid / month_days)
+        slip.lines.append(PayslipLine(code="FALTAS", name=f"Ausências sem vencimento ({unpaid} de {month_days} dias)",
+                                      kind="deduction", amount=away))
+        deductions += away
+    paid_base = base - deductions
     for ec in emp.components:
         comp = db.get(SalaryComponent, ec.component_id)
         if comp is None or comp.status != "active":
             continue
         value = ec.value_override if ec.value_override is not None else comp.value
-        amount = _component_amount(comp.method, value, base)
+        amount = _component_amount(comp.method, value, paid_base)
         slip.lines.append(PayslipLine(code=comp.code, name=comp.name, kind=comp.kind, amount=amount))
         if comp.kind == "earning":
             gross += amount
@@ -109,6 +133,33 @@ def _build_payslip(db: Session, emp: Employee) -> Payslip:
             deductions += amount
     slip.gross, slip.deductions, slip.net = money(gross), money(deductions), money(gross - deductions)
     return slip
+
+
+def _fill_run(db: Session, ctx: CompanyContext, run: PayrollRun) -> None:
+    from app.services import hr_contracts
+
+    hr_contracts.sync_all(db, ctx.company.id)
+    db.flush()
+    employees = db.scalars(select(Employee).where(Employee.company_id == ctx.company.id,
+                                                  Employee.status == "active").order_by(Employee.code)).all()
+    slips = [s for s in (_build_payslip(db, emp, run.year, run.month) for emp in employees) if s is not None]
+    if not slips:
+        raise AppError("hr.no_employees", "Não há colaboradores activos para processar.", 422)
+    run.payslips = slips
+    run.total_gross = money(sum((s.gross for s in slips), ZERO))
+    run.total_deductions = money(sum((s.deductions for s in slips), ZERO))
+    run.total_net = money(sum((s.net for s in slips), ZERO))
+
+
+def recalculate_run(db: Session, ctx: CompanyContext, run: PayrollRun) -> PayrollRun:
+    """Refaz os recibos com os dados actuais. Um processamento anulado volta a rascunho (só há um por mês)."""
+    if run.status not in ("draft", "cancelled"):
+        raise AppError("hr.run_state", "Só se recalcula um processamento em rascunho ou anulado.", 409)
+    before = str(run.total_net)
+    _fill_run(db, ctx, run)
+    run.status = "draft"
+    _log(db, ctx, "recalculate", "payroll_run", run.id, {"total_net": [before, str(run.total_net)]})
+    return run
 
 
 def create_run(db: Session, ctx: CompanyContext, data) -> PayrollRun:
@@ -119,18 +170,7 @@ def create_run(db: Session, ctx: CompanyContext, data) -> PayrollRun:
         raise AppError("hr.run_exists", "Já existe um processamento para este mês.", 409)
     run = PayrollRun(tenant_id=ctx.company.tenant_id, company_id=ctx.company.id, year=data.year, month=data.month,
                      status="draft", run_date=data.run_date or today(), notes=data.notes, created_by=ctx.user.id)
-    employees = db.scalars(select(Employee).where(Employee.company_id == ctx.company.id,
-                                                  Employee.status == "active").order_by(Employee.code)).all()
-    if not employees:
-        raise AppError("hr.no_employees", "Não há colaboradores activos para processar.", 422)
-    g = dd = n = ZERO
-    for emp in employees:
-        slip = _build_payslip(db, emp)
-        run.payslips.append(slip)
-        g += slip.gross
-        dd += slip.deductions
-        n += slip.net
-    run.total_gross, run.total_deductions, run.total_net = money(g), money(dd), money(n)
+    _fill_run(db, ctx, run)
     db.add(run)
     db.flush()
     _log(db, ctx, "create", "payroll_run", run.id, {"period": f"{data.year}-{data.month:02d}", "payslips": len(run.payslips)})

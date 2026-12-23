@@ -3,13 +3,13 @@
 Baseline técnica: colaboradores, componentes salariais configuráveis (abonos/descontos, valor fixo ou
 percentagem do salário base) e processamento mensal que gera os recibos. As regras legais de retenções e
 contribuições (INSS, IRT, etc.) são CONFIGURADAS como componentes e TÊM DE SER VALIDADAS com a legislação
-laboral e fiscal angolana. Integração com Contabilidade/Tesouraria e assiduidade ficam para a Fase 7b.
+laboral e fiscal angolana. A integração com Contabilidade/Tesouraria fica para depois da validação das contas.
 """
 
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 
-from sqlalchemy import Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Time, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, CompanyMixin, DecimalType, IdMixin, TimestampMixin, VersionMixin
@@ -34,6 +34,10 @@ class Employee(IdMixin, TimestampMixin, CompanyMixin, Base):
     currency: Mapped[str] = mapped_column(String(3), default="AOA", nullable=False)
     cost_center: Mapped[str | None] = mapped_column(String(60))
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
+    # Horário e férias. Os valores por omissão TÊM DE SER VALIDADOS com a Lei Geral do Trabalho.
+    work_days: Mapped[str] = mapped_column(String(7), default="12345", server_default="12345", nullable=False)  # 1 = segunda
+    daily_hours: Mapped[Decimal] = mapped_column(DecimalType(4, 2), default=Decimal(8), server_default="8", nullable=False)
+    vacation_days: Mapped[int] = mapped_column(Integer, default=22, server_default="22", nullable=False)  # dias úteis por ano
 
     components: Mapped[list["EmployeeComponent"]] = relationship(
         back_populates="employee", cascade="all, delete-orphan", lazy="selectin"
@@ -117,3 +121,144 @@ class PayslipLine(IdMixin, Base):
     amount: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
 
     payslip: Mapped[Payslip] = relationship(back_populates="lines")
+
+
+# ---------------------------------------------------------------------------
+# Contratos
+# ---------------------------------------------------------------------------
+class EmployeeContract(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
+    """Contrato de trabalho. O estado (agendado, activo, caducado, terminado) sai das datas, não se guarda."""
+
+    __tablename__ = "hr_contracts"
+
+    employee_id: Mapped[str] = mapped_column(String(36), ForeignKey("hr_employees.id"), nullable=False, index=True)
+    contract_type: Mapped[str] = mapped_column(String(20), nullable=False)  # permanent|fixed_term|service
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date | None] = mapped_column(Date, index=True)
+    trial_end_date: Mapped[date | None] = mapped_column(Date)
+    position: Mapped[str | None] = mapped_column(String(100))
+    department: Mapped[str | None] = mapped_column(String(100))
+    base_salary: Mapped[Decimal] = mapped_column(DecimalType(18, 2), nullable=False)
+    notes: Mapped[str | None] = mapped_column(String(500))
+    previous_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("hr_contracts.id"))  # renovação ou alteração
+    ended_on: Mapped[date | None] = mapped_column(Date)  # último dia, se terminou antes do previsto
+    end_reason: Mapped[str | None] = mapped_column(String(300))
+
+
+# ---------------------------------------------------------------------------
+# Assiduidade, férias e ausências
+# ---------------------------------------------------------------------------
+class Holiday(IdMixin, TimestampMixin, CompanyMixin, Base):
+    __tablename__ = "hr_holidays"
+    __table_args__ = (UniqueConstraint("company_id", "day", name="uq_hr_holidays_company_day"),)
+
+    day: Mapped[date] = mapped_column(Date, nullable=False)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+
+
+class LeaveRequest(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
+    """Férias ou ausência. pending → approved | rejected; anulável. `days` são dias de trabalho do colaborador."""
+
+    __tablename__ = "hr_leaves"
+
+    employee_id: Mapped[str] = mapped_column(String(36), ForeignKey("hr_employees.id"), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False)
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    days: Mapped[int] = mapped_column(Integer, nullable=False)
+    paid: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False)
+    notes: Mapped[str | None] = mapped_column(String(300))
+    decided_by: Mapped[str | None] = mapped_column(String(36))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    decision_reason: Mapped[str | None] = mapped_column(String(300))
+
+
+class VacationEntitlement(IdMixin, TimestampMixin, CompanyMixin, Base):
+    """Dias de férias de um ano concreto, quando diferem do habitual (ano de admissão, dias transitados...)."""
+
+    __tablename__ = "hr_vacation_entitlements"
+    __table_args__ = (UniqueConstraint("employee_id", "year", name="uq_hr_vacation_entitlements_year"),)
+
+    employee_id: Mapped[str] = mapped_column(String(36), ForeignKey("hr_employees.id"), nullable=False)
+    year: Mapped[int] = mapped_column(Integer, nullable=False)
+    days: Mapped[int] = mapped_column(Integer, nullable=False)
+    notes: Mapped[str | None] = mapped_column(String(300))
+
+
+class AttendanceRecord(IdMixin, TimestampMixin, CompanyMixin, Base):
+    __tablename__ = "hr_attendance"
+    __table_args__ = (UniqueConstraint("employee_id", "day", name="uq_hr_attendance_employee_day"),)
+
+    employee_id: Mapped[str] = mapped_column(String(36), ForeignKey("hr_employees.id"), nullable=False)
+    day: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    check_in: Mapped[time] = mapped_column(Time, nullable=False)
+    check_out: Mapped[time] = mapped_column(Time, nullable=False)  # antes da entrada = saiu no dia seguinte
+    break_minutes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    worked_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    notes: Mapped[str | None] = mapped_column(String(300))
+
+
+# ---------------------------------------------------------------------------
+# Avaliação de desempenho e formação
+# ---------------------------------------------------------------------------
+class Appraisal(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
+    """Avaliação de desempenho num período. draft → closed; fechada já não se altera."""
+
+    __tablename__ = "hr_appraisals"
+
+    employee_id: Mapped[str] = mapped_column(String(36), ForeignKey("hr_employees.id"), nullable=False, index=True)
+    period_start: Mapped[date] = mapped_column(Date, nullable=False)
+    period_end: Mapped[date] = mapped_column(Date, nullable=False)
+    reviewer: Mapped[str] = mapped_column(String(200), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="draft", nullable=False)
+    score: Mapped[Decimal] = mapped_column(DecimalType(7, 2), nullable=False)  # média ponderada, 0-100
+    strengths: Mapped[str | None] = mapped_column(String(1000))
+    improvements: Mapped[str | None] = mapped_column(String(1000))
+    goals: Mapped[str | None] = mapped_column(String(1000))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    lines: Mapped[list["AppraisalLine"]] = relationship(
+        cascade="all, delete-orphan", lazy="selectin", order_by="AppraisalLine.line_no")
+
+
+class AppraisalLine(IdMixin, Base):
+    __tablename__ = "hr_appraisal_lines"
+
+    appraisal_id: Mapped[str] = mapped_column(String(36), ForeignKey("hr_appraisals.id", ondelete="CASCADE"), index=True)
+    line_no: Mapped[int] = mapped_column(Integer, nullable=False)
+    criterion: Mapped[str] = mapped_column(String(200), nullable=False)
+    weight: Mapped[Decimal] = mapped_column(DecimalType(7, 2), nullable=False)
+    score: Mapped[Decimal] = mapped_column(DecimalType(7, 2), nullable=False)
+    comment: Mapped[str | None] = mapped_column(String(500))
+
+
+class Training(IdMixin, TimestampMixin, CompanyMixin, VersionMixin, Base):
+    """Acção de formação. planned → completed | cancelled."""
+
+    __tablename__ = "hr_trainings"
+
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    provider: Mapped[str | None] = mapped_column(String(200))
+    location: Mapped[str | None] = mapped_column(String(200))
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    hours: Mapped[Decimal] = mapped_column(DecimalType(7, 2), default=ZERO, nullable=False)
+    cost: Mapped[Decimal] = mapped_column(DecimalType(18, 2), default=ZERO, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="planned", nullable=False)
+    notes: Mapped[str | None] = mapped_column(String(500))
+
+    participants: Mapped[list["TrainingParticipant"]] = relationship(cascade="all, delete-orphan", lazy="selectin")
+
+
+class TrainingParticipant(IdMixin, Base):
+    __tablename__ = "hr_training_participants"
+    __table_args__ = (UniqueConstraint("training_id", "employee_id", name="uq_hr_training_participants"),)
+
+    training_id: Mapped[str] = mapped_column(String(36), ForeignKey("hr_trainings.id", ondelete="CASCADE"))
+    employee_id: Mapped[str] = mapped_column(String(36), ForeignKey("hr_employees.id"), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="enrolled", nullable=False)  # enrolled|completed|missed
+    score: Mapped[Decimal | None] = mapped_column(DecimalType(7, 2))
+    certificate: Mapped[str | None] = mapped_column(String(100))
+    valid_until: Mapped[date | None] = mapped_column(Date)

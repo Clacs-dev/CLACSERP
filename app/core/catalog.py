@@ -72,6 +72,9 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     # --- Recursos Humanos (Fase 7)
     "hr.read": ("hr", "Consultar colaboradores e processamentos salariais"),
     "hr.employees.write": ("hr", "Criar e editar colaboradores e componentes atribuídos"),
+    "hr.leaves.write": ("hr", "Registar férias, ausências e assiduidade"),
+    "hr.leaves.approve": ("hr", "Aprovar férias e ausências"),
+    "hr.development.write": ("hr", "Gerir avaliações de desempenho e formação"),
     "hr.config.write": ("hr", "Configurar componentes salariais"),
     "hr.payroll.write": ("hr", "Processar, aprovar e fechar salários"),
     # --- Integrações e BI (Fase 8)
@@ -182,6 +185,9 @@ SYSTEM_ROLES: dict[str, tuple[str, list[str]]] = {
         [
             "hr.read",
             "hr.employees.write",
+            "hr.leaves.write",
+            "hr.leaves.approve",
+            "hr.development.write",
             "hr.config.write",
             "hr.payroll.write",
         ],
