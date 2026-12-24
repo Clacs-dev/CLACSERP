@@ -42,6 +42,10 @@ from app.models.hr import (
 from app.models.identity import Permission, Role, User, UserCompanyRole, role_permissions
 from app.models.idempotency import IdempotencyKey
 from app.models.inventory import (
+    CostLayer,
+    ItemLocation,
+    LocationBalance,
+    StorageLocation,
     LotBalance,
     PhysicalCount,
     PhysicalCountLine,
@@ -176,6 +180,10 @@ __all__ = [
     "SupplierContact",
     "SupplierEvaluation",
     "LotBalance",
+    "CostLayer",
+    "ItemLocation",
+    "LocationBalance",
+    "StorageLocation",
     "StockBalance",
     "StockLevel",
     "StockLot",

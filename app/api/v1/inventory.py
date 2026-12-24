@@ -14,6 +14,7 @@ from app.models import (
     Customer,
     CustomerReturn,
     GoodsReceipt,
+    ItemLocation,
     LotBalance,
     PurchaseReturn,
     SalesDocument,
@@ -25,21 +26,29 @@ from app.models import (
     StockMovementLot,
     StockReservation,
     StockTransfer,
+    StorageLocation,
     Supplier,
     Warehouse,
 )
 from app.schemas.common import Page
 from app.schemas.inventory import (
+    CostLayerOut,
     CountIn,
     CountOut,
     CountRecordIn,
     ExpiryAlertOut,
+    LocationDefaultIn,
+    LocationDefaultOut,
+    LocationIn,
+    LocationOut,
+    LocationStockOut,
     LotExpiryIn,
     LotReasonIn,
     LotTraceOut,
     MovementIn,
     MovementOut,
     ReasonIn,
+    RelocationsIn,
     ReplenishmentOut,
     ReservationOut,
     StockBalanceOut,
@@ -48,12 +57,14 @@ from app.schemas.inventory import (
     StockLotOut,
     TransferIn,
     TransferOut,
+    ValuationIn,
+    ValuationOut,
     WarehouseIn,
     WarehouseOut,
 )
 from app.services import inventory as svc
 from app.services import lots as lots_svc
-from app.services import replenishment
+from app.services import locations, replenishment, valuation
 from app.services.lookup import ensure_unique_code, get_in_company
 
 router = APIRouter(prefix="/inventory", tags=["Inventários"])
@@ -65,6 +76,7 @@ MOV_CONFIRM = require_permission("inventory.movements.confirm")
 TRF_WRITE = require_permission("inventory.transfers.write")
 LEVEL_WRITE = require_permission("inventory.levels.write")
 COUNT_WRITE = require_permission("inventory.counts.write")
+VAL_WRITE = require_permission("inventory.valuation.write")
 
 
 # ---------------------------------------------------------------------------
@@ -170,10 +182,88 @@ def kardex(
             "movement_id": m.id, "doc_number": m.doc_number, "movement_type": m.movement_type,
             "warehouse_id": m.warehouse_id, "date": m.movement_date.isoformat(), "source_ref": m.source_ref,
             "direction": ln.direction, "quantity": str(ln.quantity), "unit_cost": str(ln.unit_cost),
-            "lots": ln.lots,
+            "lots": ln.lots, "locations": ln.locations,
         }
         for m, ln in rows
     ]
+
+
+# ---------------------------------------------------------------------------
+# Custeio (custo médio ou FIFO)
+# ---------------------------------------------------------------------------
+@router.get("/valuation", response_model=ValuationOut, summary="Método de custeio e valor do stock por armazém")
+def get_valuation(warehouse_id: str | None = None, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return valuation.report(db, ctx.company, warehouse_id)
+
+
+@router.put("/valuation", response_model=ValuationOut, summary="Mudar o método de custeio, daqui para a frente")
+def set_valuation(data: ValuationIn, ctx: CompanyContext = Depends(VAL_WRITE), db: Session = Depends(get_db)):
+    valuation.set_method(db, ctx, data.method, data.reason)
+    db.commit()
+    return valuation.report(db, ctx.company)
+
+
+@router.get("/valuation/layers", response_model=list[CostLayerOut], summary="Camadas FIFO de um artigo, da mais antiga à mais recente")
+def list_layers(item_id: str, warehouse_id: str | None = None, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return valuation.layers_of(db, ctx.company, item_id, warehouse_id)
+
+
+# ---------------------------------------------------------------------------
+# Localizações dentro do armazém
+# ---------------------------------------------------------------------------
+@router.get("/locations", response_model=list[LocationOut], summary="Listar localizações")
+def list_locations(warehouse_id: str | None = None, ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    query = select(StorageLocation).where(StorageLocation.company_id == ctx.company.id)
+    if warehouse_id:
+        query = query.where(StorageLocation.warehouse_id == warehouse_id)
+    return db.scalars(query.order_by(StorageLocation.warehouse_id, StorageLocation.code)).all()
+
+
+@router.post("/locations", response_model=LocationOut, status_code=status.HTTP_201_CREATED, summary="Criar localização")
+def create_location(data: LocationIn, ctx: CompanyContext = Depends(WH_WRITE), db: Session = Depends(get_db)):
+    location = locations.save(db, ctx, None, data)
+    db.commit()
+    return location
+
+
+@router.get("/locations/stock", response_model=list[LocationStockOut],
+            summary="Existências por localização (sem localização = por arrumar)")
+def location_stock(warehouse_id: str | None = None, item_id: str | None = None, location_id: str | None = None,
+                   ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    return locations.stock_map(db, ctx.company.id, warehouse_id, item_id, location_id)
+
+
+@router.post("/locations/moves", response_model=list[LocationStockOut], summary="Arrumar ou mudar artigos de localização")
+def relocate(data: RelocationsIn, ctx: CompanyContext = Depends(MOV_WRITE), db: Session = Depends(get_db)):
+    locations.relocate(db, ctx, data.moves)
+    db.commit()
+    touched = {(m.warehouse_id, m.item_id) for m in data.moves}
+    return [r for wh, item in sorted(touched) for r in locations.stock_map(db, ctx.company.id, wh, item)]
+
+
+@router.get("/locations/defaults", response_model=list[LocationDefaultOut], summary="Localização habitual dos artigos")
+def list_location_defaults(warehouse_id: str | None = None, item_id: str | None = None,
+                           ctx: CompanyContext = Depends(READ), db: Session = Depends(get_db)):
+    query = select(ItemLocation).where(ItemLocation.company_id == ctx.company.id)
+    if warehouse_id:
+        query = query.where(ItemLocation.warehouse_id == warehouse_id)
+    if item_id:
+        query = query.where(ItemLocation.item_id == item_id)
+    return db.scalars(query).all()
+
+
+@router.put("/locations/defaults", response_model=LocationDefaultOut | None, summary="Definir a localização habitual de um artigo")
+def set_location_default(data: LocationDefaultIn, ctx: CompanyContext = Depends(WH_WRITE), db: Session = Depends(get_db)):
+    row = locations.set_default(db, ctx, data)
+    db.commit()
+    return row
+
+
+@router.patch("/locations/{location_id}", response_model=LocationOut, summary="Editar ou desactivar localização")
+def update_location(location_id: str, data: LocationIn, ctx: CompanyContext = Depends(WH_WRITE), db: Session = Depends(get_db)):
+    location = locations.save(db, ctx, get_in_company(db, StorageLocation, location_id, ctx.company.id, "Localização"), data)
+    db.commit()
+    return location
 
 
 # ---------------------------------------------------------------------------

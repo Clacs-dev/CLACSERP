@@ -60,9 +60,12 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 | Movimentos | `GET/POST /inventory/movements`, `POST .../confirm`, `.../cancel` (in, out, adjustment_in, adjustment_out) |
 | Transferências | `GET/POST /inventory/transfers`, `POST .../dispatch`, `.../receive`, `.../cancel` |
 | Reservas | `GET /inventory/reservations` |
+| Custeio | `GET/PUT /inventory/valuation`, `GET /inventory/valuation/layers?item_id=` |
+| Localizações | `GET/POST /inventory/locations`, `PATCH .../{id}`, `GET .../stock`, `POST .../moves`, `GET/PUT .../defaults` |
+| Importação (Excel ou CSV) | `GET /imports/{dados}/template`, `POST /imports/{dados}` |
 
 **Regras principais:**
-- Valorização por **custo médio ponderado**: o custo médio do saldo é recalculado nas entradas; as saídas saem a esse custo.
+- Valorização por **custo médio ponderado** (por omissão) ou **FIFO**, à escolha da empresa: ver «Custeio».
 - **Disponível = físico − reservado.** Não se permite stock negativo (a saída/guia é bloqueada se o físico não chegar).
 - Só os movimentos **confirmados** afectam os saldos. Um movimento confirmado não se anula: corrige-se com um movimento de sentido contrário.
 - Numeração atómica por série (`MOV`, `TRF`), criada automaticamente por exercício.
@@ -87,7 +90,7 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 - Anular uma guia repõe os mesmos lotes. A devolução de cliente usa os da guia de origem; se houver mais do que um possível, têm de ser indicados na inspecção.
 - A contagem compara lote a lote: gera acerto mesmo quando o total bate certo mas os lotes não.
 - A gestão por lote, série ou validade só se altera com **stock zero** do artigo em todos os armazéns.
-- Os lotes não alteram a valorização: o custo continua a ser o médio do armazém.
+- Os lotes não alteram a valorização: o custo é o médio ou o FIFO do artigo no armazém, saia o lote que sair.
 
 **Stock mínimo e reposição (§8):** `GET/PUT /inventory/stock-levels`, `DELETE .../{id}`, `GET /inventory/replenishment`, `POST /purchasing/requisitions/replenishment`.
 
@@ -96,7 +99,26 @@ Conversões: PP→ECL/FT/FR, ECL→GR/FT/FR (parciais), GR→FT, FT→NC/ND, FR�
 - Propõe-se a quantidade até ao nível a repor, arredondada para cima às casas decimais da unidade, com o último fornecedor, o último preço e o que há disponível noutros armazéns (`available_elsewhere`).
 - `POST /purchasing/requisitions/replenishment` cria a requisição em rascunho, que segue a aprovação normal. O painel mostra `low_stock` e `out_of_stock`.
 
-**Ainda não incluído (Fase 2b):** localizações dentro do armazém e valorização FIFO.
+**Custeio (custo médio ou FIFO):** `PUT /inventory/valuation` com `method` (`average` ou `fifo`) e o motivo. Permissão `inventory.valuation.write`, por omissão só do administrador da empresa. **A escolha e a data da mudança têm de ser validadas pelo contabilista.**
+
+- A mudança vale daí em diante: não altera o valor do stock nesse momento nem o custo das vendas passadas. O stock que já existia conta como a entrada mais antiga, ao custo médio dessa altura.
+- No FIFO cada entrada guarda o seu custo e a saída gasta primeiro as mais antigas **desse armazém**. `avg_cost` passa a ser valor / quantidade do que resta.
+- Uma transferência chega ao destino como uma entrada só, ao custo médio do que saiu da origem. Anular uma guia devolve a mercadoria ao princípio da fila. As sobras de contagem entram ao custo médio actual.
+
+**Localizações (§8.1):** são opcionais e dizem onde está o que já está no armazém; não mexem em quantidades nem em custos.
+
+- **Entradas:** arrumam-se na localização indicada em `locations: [{code, quantity}]` (movimentos manuais) ou na habitual do artigo (`PUT /inventory/locations/defaults`). Sem nenhuma, ficam por arrumar.
+- **Saídas:** sem indicação, saem da habitual, depois das outras por ordem de código e só no fim do que está por arrumar. A linha do movimento mostra em `locations` de onde saiu.
+- `POST /inventory/locations/moves` arruma, muda de sítio ou, sem `to_location_id`, volta a pôr por arrumar. `GET /inventory/locations/stock` é o mapa por localização; sem `location_id` = por arrumar.
+- As contagens e as reservas continuam a ser por armazém, não por localização. Depois de um acerto, confirme o mapa.
+
+**Importação de dados (Excel `.xlsx` ou CSV):** `customers`, `suppliers`, `items`, `locations` e `opening-stock`. Cada uma exige a permissão de criar esses dados.
+
+- `GET /imports/{dados}/template` dá o modelo, com uma folha de ajuda. Os títulos ficam na primeira linha; unidade, imposto, armazém e outras ligações indicam-se pelo **código** e têm de existir.
+- `POST` **só verifica** por omissão; para gravar, `?dry_run=false`. Havendo um erro numa linha, nada é gravado e a resposta (422) lista linha, coluna e motivo. Uma coluna desconhecida também é recusada.
+- Um código que já existe dá erro, a não ser com `?update=true`: nesse caso actualiza, e as células vazias ficam como estavam.
+- `opening-stock` cria um acerto de entrada **em rascunho** por armazém: o stock só muda ao confirmar o movimento. Importar duas vezes cria dois rascunhos.
+- Até 5000 linhas e 5 MB. Em ficheiros grandes, prefira partes de cerca de 1000 linhas: 5000 podem demorar mais de um minuto, sobretudo a confirmar o stock inicial. Escreva códigos, NIF e telefones como texto (o modelo já o faz): o Excel apaga os zeros à esquerda dos números.
 
 ### Fase 3 — Compras
 

@@ -20,7 +20,7 @@ from app.core.deps import CompanyContext
 from app.core.errors import AppError
 from app.models import Item, LotBalance, StockBalance, StockLot, StockMovementLine, StockMovementLot
 from app.models.base import utcnow
-from app.services import audit
+from app.services import audit, locations
 
 ZERO = Decimal(0)
 
@@ -169,13 +169,21 @@ def _receive(db: Session, ctx: CompanyContext, item: Item, picks: list[dict]) ->
 
 
 def move(db: Session, ctx: CompanyContext, item: Item | None, warehouse_id: str, line: StockMovementLine, picks,
-         *, sale: bool = False, refuse_expired: bool = False) -> list[dict] | None:
+         *, sale: bool = False, refuse_expired: bool = False, places: list[dict] | None = None) -> list[dict] | None:
+    """Aplica aos lotes e às localizações a entrada/saída de `line`, já aplicada ao saldo do armazém."""
+    if item is None:
+        return None
+    used = _move_lots(db, ctx, item, warehouse_id, line, picks, sale=sale, refuse_expired=refuse_expired)
+    locations.apply(db, item, warehouse_id, line, places)
+    return used
+
+
+def _move_lots(db: Session, ctx: CompanyContext, item: Item, warehouse_id: str, line: StockMovementLine, picks,
+               *, sale: bool, refuse_expired: bool) -> list[dict] | None:
     """Aplica aos lotes a entrada/saída de `line` (já aplicada ao saldo do armazém) e regista-os nela.
 
     `sale`: saída para uso normal, que não pode levar lotes expirados ou bloqueados. Os acertos, devoluções a
     fornecedor e transferências podem, se os indicarem, porque é assim que se retiram de circulação."""
-    if item is None:
-        return None
     inbound = line.direction > 0
     picks = check(item, line.quantity, picks, required=inbound or item.tracking == "serial")
     if item.tracking == "none":

@@ -1,8 +1,8 @@
 from fastapi import APIRouter
 
 from app.api.v1 import (
-    accounting, accounts, archive, audit, auth, bi, companies, exchange, hr, hr_people, inventory, masterdata, public,
-    purchasing, roles, sales, series, treasury, users,
+    accounting, accounts, archive, audit, auth, bi, companies, exchange, hr, hr_people, imports, inventory,
+    masterdata, public, purchasing, roles, sales, series, treasury, users,
 )
 
 api_router = APIRouter(prefix="/api/v1")
@@ -14,6 +14,7 @@ api_router.include_router(series.router)
 api_router.include_router(masterdata.router)
 api_router.include_router(sales.router)
 api_router.include_router(inventory.router)
+api_router.include_router(imports.router)
 api_router.include_router(purchasing.router)
 api_router.include_router(accounts.router)
 api_router.include_router(exchange.router)

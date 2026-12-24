@@ -36,6 +36,7 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     "inventory.movements.confirm": ("inventory", "Confirmar e anular movimentos de stock"),
     "inventory.transfers.write": ("inventory", "Criar, expedir e receber transferências"),
     "inventory.counts.write": ("inventory", "Fazer contagens de inventário e aprovar acertos"),
+    "inventory.valuation.write": ("inventory", "Mudar o método de custeio das existências"),
     "inventory.levels.write": ("inventory", "Definir o stock mínimo e o nível a repor"),
     # --- Compras (Fase 3)
     "purchasing.read": ("purchasing", "Consultar compras, fornecedores e documentos"),

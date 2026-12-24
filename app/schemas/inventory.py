@@ -149,11 +149,22 @@ class ReplenishmentOut(BaseModel):
 
 
 # ---------- Movimentos ----------
+class LocationQtyIn(BaseModel):
+    code: Code
+    quantity: Qty
+
+
+class LocationQtyOut(BaseModel):
+    code: str
+    quantity: Decimal
+
+
 class MovementLineIn(BaseModel):
     item_id: str
     quantity: Qty
     unit_cost: Cost | None = None
     lots: list[LotIn] = Field(default=[], max_length=1000)
+    locations: list[LocationQtyIn] = Field(default=[], max_length=200, description="Omitido: localização habitual do artigo")
 
 
 class MovementIn(BaseModel):
@@ -171,6 +182,7 @@ class MovementLineOut(ORMModel):
     quantity: Decimal
     unit_cost: Decimal
     lots: list[LotOut] | None = None
+    locations: list[LocationQtyOut] | None = None
 
 
 class MovementOut(ORMModel):
@@ -279,3 +291,80 @@ class CountOut(ORMModel):
     notes: str | None
     adjustment_movement_id: str | None
     lines: list[CountLineOut]
+
+
+# ---------- Localizações ----------
+class LocationIn(BaseModel):
+    warehouse_id: str
+    code: Code
+    name: str | None = Field(default=None, max_length=100)
+    status: Literal["active", "inactive"] = "active"
+
+
+class LocationOut(ORMModel):
+    id: str
+    warehouse_id: str
+    code: str
+    name: str | None
+    status: str
+
+
+class LocationDefaultIn(BaseModel):
+    warehouse_id: str
+    item_id: str
+    location_id: str | None = Field(default=None, description="Omitido: o artigo deixa de ter localização habitual")
+
+
+class LocationDefaultOut(ORMModel):
+    warehouse_id: str
+    item_id: str
+    location_id: str
+
+
+class RelocationIn(BaseModel):
+    warehouse_id: str
+    item_id: str
+    lot: str | None = Field(default=None, max_length=60)
+    from_location_id: str | None = Field(default=None, description="Omitido: do que está por arrumar")
+    to_location_id: str | None = Field(default=None, description="Omitido: volta a ficar por arrumar")
+    quantity: Qty
+
+
+class RelocationsIn(BaseModel):
+    moves: list[RelocationIn] = Field(min_length=1, max_length=500)
+
+
+class LocationStockOut(BaseModel):
+    warehouse_id: str
+    location_id: str | None  # vazio = por arrumar
+    location_code: str | None
+    item_id: str
+    item_code: str
+    description: str
+    lot: str | None
+    quantity: Decimal
+
+
+# ---------- Custeio ----------
+class ValuationIn(BaseModel):
+    method: Literal["average", "fifo"]
+    reason: str = Field(min_length=3, max_length=300)
+
+
+class ValuationWarehouseOut(BaseModel):
+    warehouse_id: str
+    warehouse_code: str
+    value: Decimal
+
+
+class ValuationOut(BaseModel):
+    method: str
+    total: Decimal
+    warehouses: list[ValuationWarehouseOut]
+
+
+class CostLayerOut(BaseModel):
+    warehouse_id: str
+    received_on: date | None
+    quantity: Decimal
+    unit_cost: Decimal

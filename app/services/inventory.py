@@ -1,6 +1,6 @@
 """Regras de negócio de Inventários (doc. mestre §8, Fase 2).
 
-- Valorização por **custo médio ponderado** (CMP): o `avg_cost` do saldo é recalculado nas entradas.
+- Valorização por **custo médio ponderado** ou **FIFO**, conforme a empresa: ver `valuation.py`.
 - Disponível = físico − reservado. Por defeito não se permite stock negativo (§8.7).
 - Integração com Vendas pelos eventos de emissão: a encomenda (ECL) **reserva**; a guia (GR) **dá baixa**
   e liberta a reserva. É chamada dentro da transacção da emissão, por isso a falta de stock bloqueia a guia.
@@ -27,7 +27,7 @@ from app.models import (
     Warehouse,
 )
 from app.models.base import utcnow
-from app.services import audit, lots
+from app.services import audit, locations, lots, valuation
 from app.services.lookup import ensure_unique_code, get_in_company
 from app.services.series import allocate_number, ensure_series
 
@@ -128,23 +128,16 @@ def available(bal: StockBalance, unusable: Decimal = ZERO) -> Decimal:
     return max(ZERO, free) if unusable else free
 
 
-def _apply(bal: StockBalance, direction: int, qty: Decimal, unit_cost: Decimal, item_code: str) -> Decimal:
+def _apply(bal: StockBalance, direction: int, qty: Decimal, unit_cost: Decimal, item_code: str, *,
+           returned: bool = False) -> Decimal:
     """Aplica a entrada/saída ao saldo e devolve o custo unitário usado. Bloqueia stock negativo."""
-    if direction > 0:
-        novo = bal.quantity + qty
-        if novo > 0:
-            bal.avg_cost = (bal.quantity * bal.avg_cost + qty * unit_cost) / novo
-        bal.quantity = novo
-        return unit_cost
-    # saída: usa o custo médio actual; não deixa o físico ficar negativo
-    if bal.quantity - qty < 0:
+    if direction < 0 and bal.quantity - qty < 0:
         raise AppError(
             "inventory.insufficient_stock",
             f"Stock insuficiente de {item_code}: existem {bal.quantity}, pedido {qty}.",
             409,
         )
-    bal.quantity = bal.quantity - qty
-    return bal.avg_cost
+    return valuation.apply(bal, direction, qty, unit_cost, returned=returned)
 
 
 # ---------------------------------------------------------------------------
@@ -179,6 +172,24 @@ def sales_warehouse(db: Session, ctx: CompanyContext, warehouse_id: str | None =
 # ---------------------------------------------------------------------------
 # Movimentos manuais
 # ---------------------------------------------------------------------------
+def check_line(db: Session, ctx: CompanyContext, warehouse_id: str, ln, direction: int, i: int) -> StockMovementLine:
+    """Valida uma linha de movimento manual e devolve-a pronta a guardar."""
+    item = _stockable_item(db, ctx, ln.item_id, f"lines.{i}.item_id")
+    if ln.quantity <= 0:
+        raise AppError("inventory.bad_quantity", f"{item.code}: a quantidade tem de ser positiva.", 422, f"lines.{i}.quantity")
+    if direction > 0 and (ln.unit_cost is None or ln.unit_cost < 0):
+        raise AppError("inventory.cost_required", f"{item.code}: a entrada exige custo unitário.", 422, f"lines.{i}.unit_cost")
+    field = f"lines.{i}.lots"
+    picks = lots.check(item, ln.quantity, getattr(ln, "lots", None), field=field,
+                       required=direction > 0 or item.tracking == "serial")
+    if direction > 0:
+        lots.check_new(db, item, picks, field=field)
+    wh = _active_warehouse(db, ctx, warehouse_id)
+    return StockMovementLine(
+        item_id=item.id, direction=direction, quantity=ln.quantity, unit_cost=ln.unit_cost or ZERO, lots=picks,
+        locations=locations.check(db, wh, item, ln.quantity, picks, getattr(ln, "locations", None), f"lines.{i}.locations"))
+
+
 def create_movement(db: Session, ctx: CompanyContext, data) -> StockMovement:
     mtype = data.movement_type
     if mtype not in MANUAL_TYPES:
@@ -193,19 +204,7 @@ def create_movement(db: Session, ctx: CompanyContext, data) -> StockMovement:
         source_type="manual", created_by=ctx.user.id,
     )
     for i, ln in enumerate(data.lines):
-        item = _stockable_item(db, ctx, ln.item_id, f"lines.{i}.item_id")
-        if ln.quantity <= 0:
-            raise AppError("inventory.bad_quantity", f"{item.code}: a quantidade tem de ser positiva.", 422, f"lines.{i}.quantity")
-        if direction > 0 and (ln.unit_cost is None or ln.unit_cost < 0):
-            raise AppError("inventory.cost_required", f"{item.code}: a entrada exige custo unitário.", 422, f"lines.{i}.unit_cost")
-        field = f"lines.{i}.lots"
-        picks = lots.check(item, ln.quantity, getattr(ln, "lots", None), field=field,
-                           required=direction > 0 or item.tracking == "serial")
-        if direction > 0:
-            lots.check_new(db, item, picks, field=field)
-        mov.lines.append(StockMovementLine(
-            item_id=item.id, direction=direction, quantity=ln.quantity, unit_cost=ln.unit_cost or ZERO, lots=picks,
-        ))
+        mov.lines.append(check_line(db, ctx, wh.id, ln, direction, i))
     db.add(mov)
     db.flush()
     _log(db, ctx, "create", "stock_movement", mov.id, {"movement_type": mtype, "warehouse_id": wh.id, "lines": len(mov.lines)})
@@ -221,7 +220,8 @@ def confirm_movement(db: Session, ctx: CompanyContext, mov: StockMovement) -> St
     for ln in mov.lines:
         bal = _balance(db, ctx, mov.warehouse_id, ln.item_id)
         ln.unit_cost = _apply(bal, ln.direction, ln.quantity, ln.unit_cost, items[ln.item_id].code)
-        lots.move(db, ctx, items[ln.item_id], mov.warehouse_id, ln, ln.lots, sale=mov.movement_type == "out")
+        lots.move(db, ctx, items[ln.item_id], mov.warehouse_id, ln, ln.lots, sale=mov.movement_type == "out",
+                  places=ln.locations)
     allocated = allocate_number(
         db, ensure_series(db, ctx.company.id, ctx.company.tenant_id, "MOV", mov.movement_date.year), ctx.company.id
     )
@@ -432,7 +432,7 @@ def on_sales_document_issued(db: Session, ctx: CompanyContext, doc) -> None:
         out = StockMovementLine(item_id=line.item_id, direction=-1, quantity=line.quantity, unit_cost=used)
         line.lots = lots.move(db, ctx, item, wh.id, out, line.lots, sale=True)
         mov.lines.append(out)
-        # Custo da mercadoria vendida (CMP) fixado na linha de venda, para a margem (§4.7).
+        # Custo da mercadoria vendida (custo médio ou FIFO) fixado na linha de venda, para a margem (§4.7).
         line.cost_amount = money(used * line.quantity)
         _release_for_delivery(db, ctx, wh.id, doc.source_document_id, line.item_id, line.quantity)
     allocated = allocate_number(
@@ -473,7 +473,7 @@ def on_sales_document_cancelled(db: Session, ctx: CompanyContext, doc) -> None:
     for ln in original.lines:
         item = db.get(Item, ln.item_id)
         bal = _balance(db, ctx, original.warehouse_id, ln.item_id)
-        _apply(bal, 1, ln.quantity, ln.unit_cost, item.code if item else ln.item_id)
+        _apply(bal, 1, ln.quantity, ln.unit_cost, item.code if item else ln.item_id, returned=True)
         back = StockMovementLine(item_id=ln.item_id, direction=1, quantity=ln.quantity, unit_cost=ln.unit_cost)
         # voltam os mesmos lotes que saíram (o artigo pode entretanto ter deixado de ser rastreado)
         lots.move(db, ctx, item, original.warehouse_id, back, ln.lots if item and item.tracking != "none" else None)

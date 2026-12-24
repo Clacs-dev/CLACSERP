@@ -2,7 +2,7 @@
 
 MVP: armazéns, existências por armazém (físico/reservado), movimentos (entrada/saída/ajuste),
 reservas e transferências entre armazéns com trânsito. Valorização por custo médio ponderado
-(o `avg_cost` vive no saldo). Os artigos rastreados têm ainda saldo por lote ou número de série.
+ou FIFO, conforme a empresa (`Company.stock_valuation`); o `avg_cost` do saldo é sempre valor / quantidade. Os artigos rastreados têm ainda saldo por lote ou número de série.
 As linhas guardam em `lots` os lotes indicados e, depois de confirmadas, os que saíram ou entraram.
 """
 
@@ -93,6 +93,7 @@ class StockMovementLine(IdMixin, Base):
     unit_cost: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
 
     lots: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
+    locations: Mapped[list | None] = mapped_column(JSON(none_as_null=True))  # [{code, quantity}]: onde se arrumou ou apanhou
 
     movement: Mapped[StockMovement] = relationship(back_populates="lines")
     lot_moves: Mapped[list["StockMovementLot"]] = relationship(cascade="all, delete-orphan")
@@ -216,3 +217,52 @@ class PhysicalCountLine(IdMixin, Base):
     lots: Mapped[list | None] = mapped_column(JSON(none_as_null=True))
 
     count: Mapped[PhysicalCount] = relationship(back_populates="lines")
+
+
+class CostLayer(IdMixin, CompanyMixin, VersionMixin, Base):
+    """Camada de custo FIFO: o que resta de uma entrada. Sai primeiro a de menor `position`; esgotada, apaga-se."""
+
+    __tablename__ = "inventory_cost_layers"
+
+    warehouse_id: Mapped[str] = mapped_column(String(36), ForeignKey("inventory_warehouses.id"), nullable=False)
+    item_id: Mapped[str] = mapped_column(String(36), ForeignKey("items.id"), nullable=False, index=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(DecimalType(18, 4), nullable=False)
+    unit_cost: Mapped[Decimal] = mapped_column(DecimalType(18, 4), nullable=False)
+    received_on: Mapped[date] = mapped_column(Date, nullable=False)
+
+
+class StorageLocation(IdMixin, TimestampMixin, CompanyMixin, Base):
+    """Localização dentro de um armazém (corredor, prateleira, caixa...)."""
+
+    __tablename__ = "inventory_locations"
+    __table_args__ = (UniqueConstraint("warehouse_id", "code", name="uq_inventory_locations_wh_code"),)
+
+    warehouse_id: Mapped[str] = mapped_column(String(36), ForeignKey("inventory_warehouses.id"), nullable=False)
+    code: Mapped[str] = mapped_column(String(30), nullable=False)
+    name: Mapped[str | None] = mapped_column(String(100))
+    status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
+
+
+class LocationBalance(IdMixin, CompanyMixin, VersionMixin, Base):
+    """O que está arrumado numa localização. A soma nunca passa do saldo do armazém; o resto está por arrumar."""
+
+    __tablename__ = "inventory_location_balances"
+    __table_args__ = (UniqueConstraint("location_id", "item_id", "lot_id", name="uq_inventory_location_balances"),)
+
+    warehouse_id: Mapped[str] = mapped_column(String(36), ForeignKey("inventory_warehouses.id", name="fk_inventory_location_balances_wh"), nullable=False, index=True)
+    location_id: Mapped[str] = mapped_column(String(36), ForeignKey("inventory_locations.id"), nullable=False)
+    item_id: Mapped[str] = mapped_column(String(36), ForeignKey("items.id"), nullable=False, index=True)
+    lot_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("inventory_lots.id"))
+    quantity: Mapped[Decimal] = mapped_column(DecimalType(18, 4), default=ZERO, nullable=False)
+
+
+class ItemLocation(IdMixin, CompanyMixin, Base):
+    """Localização habitual de um artigo num armazém: as entradas arrumam-se lá sozinhas."""
+
+    __tablename__ = "inventory_item_locations"
+    __table_args__ = (UniqueConstraint("warehouse_id", "item_id", name="uq_inventory_item_locations_wh_item"),)
+
+    warehouse_id: Mapped[str] = mapped_column(String(36), ForeignKey("inventory_warehouses.id"), nullable=False)
+    item_id: Mapped[str] = mapped_column(String(36), ForeignKey("items.id"), nullable=False, index=True)
+    location_id: Mapped[str] = mapped_column(String(36), ForeignKey("inventory_locations.id"), nullable=False)
