@@ -16,6 +16,8 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     "admin.series.read": ("admin", "Consultar séries documentais"),
     "admin.series.write": ("admin", "Criar e fechar séries documentais"),
     "admin.audit.read": ("admin", "Consultar trilho de auditoria"),
+    "admin.alerts.read": ("admin", "Consultar os alertas por email e os seus envios"),
+    "admin.alerts.write": ("admin", "Configurar e enviar alertas por email"),
     # --- Cadastros (Fase 1)
     "masterdata.customers.read": ("masterdata", "Consultar clientes"),
     "masterdata.customers.write": ("masterdata", "Criar e editar clientes"),
@@ -80,6 +82,7 @@ PERMISSIONS: dict[str, tuple[str, str]] = {
     "hr.payroll.write": ("hr", "Processar, aprovar e fechar salários"),
     # --- Integrações e BI (Fase 8)
     "bi.read": ("bi", "Consultar indicadores, relatórios consolidados e exportações"),
+    "bi.reports.write": ("bi", "Criar e guardar relatórios próprios"),
     # --- Arquivo digital de documentos fiscais (DP 71/23)
     "archive.read": ("archive", "Consultar e exportar o arquivo digital de documentos"),
     "archive.share": ("archive", "Gerar e revogar links públicos de validação de documentos"),

@@ -1,7 +1,7 @@
 import os
 from functools import lru_cache
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -50,6 +50,18 @@ class Settings(BaseSettings):
     smtp_password: str = ""
     smtp_from: str = "CLACS ERP <no-reply@clacs.local>"
     smtp_tls: bool = True
+
+    # --- Tarefas automáticas, cópias de segurança e monitorização ---
+    # Corre dentro do próprio serviço (de minuto a minuto). Desligar se forem feitas por um cron com scripts.run_jobs.
+    scheduler_enabled: bool = True
+    # Pasta das cópias diárias. Tem de sobreviver aos reinícios (disco persistente); vazio = sem cópia automática.
+    backup_dir: str = ""
+    backup_keep: int = Field(default=14, ge=1)
+    backup_hour: int = Field(default=2, ge=0, le=23)  # hora de Luanda
+    # Quem recebe os avisos técnicos (erros do servidor, base em baixo, cópia falhada). Vazio = ninguém.
+    monitor_email: str = ""
+    # Protege GET /metrics (Prometheus). Vazio = o endereço não existe.
+    metrics_token: str = ""
 
     # --- SAF-T (AO) / Facturação (Decreto Presidencial 312/2018; XSD AO_1.01_01) ---
     # Chave privada RSA (1024 bits) que assina os documentos. Em texto PEM (SAFT_PRIVATE_KEY)

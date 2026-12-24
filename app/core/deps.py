@@ -23,10 +23,27 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
         raise AppError("auth.invalid_token", "Sessão inválida ou expirada.", 401)
     if payload.get("typ") == "refresh":
         raise AppError("auth.invalid_token", "Use o access token, não o refresh token.", 401)
+    if payload.get("typ") != "access":  # p. ex. o token de quem ainda não passou o segundo passo
+        raise AppError("auth.invalid_token", "Sessão inválida ou expirada.", 401)
+    return _token_user(db, payload)
+
+
+def _token_user(db: Session, payload: dict) -> User:
     user = db.get(User, payload.get("sub"))
     if user is None or user.status != "active" or user.tenant_id != payload.get("tid"):
         raise AppError("auth.invalid_token", "Sessão inválida ou expirada.", 401)
     return user
+
+
+def pending_user(db: Session, token: str, *types: str) -> tuple[User, str]:
+    """Utilizador de um token dos tipos indicados, e qual deles era."""
+    try:
+        payload = decode_access_token(token)
+    except jwt.PyJWTError:
+        payload = {}
+    if payload.get("typ") not in types:
+        raise AppError("auth.invalid_token", "O pedido expirou. Inicie sessão de novo.", 401)
+    return _token_user(db, payload), payload["typ"]
 
 
 def require_tenant_admin(user: User = Depends(get_current_user)) -> User:

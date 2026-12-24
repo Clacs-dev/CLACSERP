@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, Integer, String, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, DecimalType, IdMixin, TenantMixin, TimestampMixin
@@ -14,6 +14,8 @@ class Tenant(IdMixin, TimestampMixin, Base):
     code: Mapped[str] = mapped_column(String(30), unique=True, nullable=False)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
+    # Obriga todos os utilizadores a entrar com o segundo passo (§12.3).
+    require_two_factor: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
 
 
 class Company(IdMixin, TimestampMixin, TenantMixin, Base):

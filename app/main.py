@@ -1,16 +1,21 @@
+import secrets
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from app.api.v1 import api_router
 from app.core.config import get_settings
 from app.core.context import correlation_id_var
-from app.core.database import SessionLocal, upgrade_database
-from app.core.errors import error_response, register_error_handlers
+from app.core.database import SessionLocal, engine, get_db, upgrade_database
+from app.core.errors import AppError, error_response, register_error_handlers
 from app.core.idempotency import idempotency_middleware
+from app.core.metrics import metrics_middleware
+from app.services import monitoring, scheduler
 from app.services.bootstrap import ensure_bootstrap, sync_permissions, sync_system_roles
 
 settings = get_settings()
@@ -26,7 +31,10 @@ async def lifespan(_: FastAPI):
         sync_system_roles(db)  # corrige a deriva de privilégios dos perfis de sistema já existentes
         ensure_bootstrap(db)
         db.commit()
+    stop = scheduler.start(SessionLocal, engine) if settings.scheduler_enabled else None
     yield
+    if stop is not None:
+        stop.set()
 
 
 app = FastAPI(
@@ -50,6 +58,10 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["X-Correlation-Id"],
 )
+
+
+# Antes do correlation_id na lista = por dentro dele: assim os registos já o trazem.
+app.middleware("http")(metrics_middleware)
 
 
 @app.middleware("http")
@@ -79,3 +91,12 @@ def health():
     except Exception:
         return error_response(503, "database_unavailable", "Base de dados indisponível.")
     return {"status": "ok", "version": app.version}
+
+
+@app.get("/metrics", tags=["Sistema"], include_in_schema=False)
+def metrics(request: Request, db: Session = Depends(get_db)):
+    """Formato Prometheus. Exige `Authorization: Bearer <METRICS_TOKEN>`."""
+    token, given = get_settings().metrics_token, request.headers.get("Authorization", "")
+    if not token or not secrets.compare_digest(given.encode(), f"Bearer {token}".encode()):
+        raise AppError("http_404", "Not Found", 404)
+    return PlainTextResponse(monitoring.prometheus(db))

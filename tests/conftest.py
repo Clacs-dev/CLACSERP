@@ -1,5 +1,6 @@
 import os
 import uuid
+from contextlib import contextmanager
 
 os.environ.setdefault("SECRET_KEY", "test-secret-key-with-at-least-32-bytes!!")
 
@@ -27,8 +28,8 @@ def _check_lengths(_mapper, _conn, obj):
             assert len(value) <= column.type.length, f"{column} aceita {column.type.length}, recebeu {len(value)}: {value!r}"
 
 
-@pytest.fixture()
-def session_factory(tmp_path):
+@contextmanager
+def empty_database(tmp_path, name="test"):
     """SQLite por omissão. Com TEST_DATABASE_URL usa PostgreSQL, num esquema novo por teste que é apagado no fim."""
     pg_url = os.environ.get("TEST_DATABASE_URL")
     if pg_url:
@@ -39,15 +40,20 @@ def session_factory(tmp_path):
         options = f"-csearch_path={schema} -clock_timeout=4000"
         engine = make_engine(make_url(pg_url).update_query_dict({"options": options}))
     else:
-        engine = make_engine(f"sqlite:///{tmp_path / 'test.db'}")
-    Base.metadata.create_all(engine, checkfirst=False)  # base sempre vazia
-    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
-    yield factory
+        engine = make_engine(f"sqlite:///{tmp_path / f'{name}.db'}")
+    yield engine
     engine.dispose()
     if pg_url:
         with admin.begin() as conn:
             conn.execute(text(f"DROP SCHEMA {schema} CASCADE"))
         admin.dispose()
+
+
+@pytest.fixture()
+def session_factory(tmp_path):
+    with empty_database(tmp_path) as engine:
+        Base.metadata.create_all(engine, checkfirst=False)  # base sempre vazia
+        yield sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
 @pytest.fixture()

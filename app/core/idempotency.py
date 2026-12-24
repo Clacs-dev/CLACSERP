@@ -93,7 +93,9 @@ def _user_id(request: Request) -> str | None:
 
 async def idempotency_middleware(request: Request, call_next):
     key = request.headers.get("Idempotency-Key")
-    user_id = _user_id(request) if request.method == "POST" and key else None
+    # As respostas de autenticação trazem tokens e códigos de recuperação: nunca se guardam.
+    replayable = request.method == "POST" and not request.url.path.startswith("/api/v1/auth/")
+    user_id = _user_id(request) if replayable and key else None
     if user_id is None:
         return await call_next(request)
     company = request.headers.get("X-Company-Id") or "-"

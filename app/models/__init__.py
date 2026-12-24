@@ -75,6 +75,7 @@ from app.models.masterdata import (
     TaxCode,
     Unit,
 )
+from app.models.platform import AlertRule, AlertRun, BackupRun, ReportDefinition, UserRecoveryCode, UserTwoFactor
 from app.models.purchasing import (
     GoodsReceipt,
     GoodsReceiptLine,
@@ -111,6 +112,12 @@ from app.models.treasury import (
 from app.models.tenancy import Company, Tenant
 
 __all__ = [
+    "AlertRule",
+    "AlertRun",
+    "BackupRun",
+    "ReportDefinition",
+    "UserRecoveryCode",
+    "UserTwoFactor",
     "Customer",
     "CustomerAddress",
     "CustomerContact",

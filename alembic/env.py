@@ -9,8 +9,11 @@ from app.models import Base
 from app.models.base import DecimalType
 
 config = context.config
-if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+# `engine` nos atributos: outra base que não a da aplicação (testar a reposição de uma cópia).
+engine = config.attributes.get("engine", engine)
+if config.config_file_name is not None and "engine" not in config.attributes:
+    # As migrações correm no arranque do serviço: sem isto, calavam os registos da aplicação dali em diante.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 

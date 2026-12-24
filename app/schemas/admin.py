@@ -23,6 +23,69 @@ class RefreshIn(BaseModel):
     refresh_token: str
 
 
+class TwoFactorPending(BaseModel):
+    """A senha está certa, mas ainda não há sessão."""
+
+    two_factor_required: bool  # falta o código: POST /auth/2fa/verify
+    two_factor_setup_required: bool  # a organização obriga: activar em /auth/2fa/setup com este token como Bearer
+    two_factor_token: str
+    expires_in: int
+
+
+class TwoFactorVerify(BaseModel):
+    two_factor_token: str
+    code: str = Field(min_length=6, max_length=30, description="Código da aplicação ou de recuperação")
+
+
+class TwoFactorSetupIn(BaseModel):
+    password: str | None = Field(default=None, description="Obrigatória quando já há sessão aberta")
+
+
+class TwoFactorSetupOut(BaseModel):
+    secret: str
+    otpauth_uri: str
+    qr_svg: str
+
+
+class TwoFactorCode(BaseModel):
+    code: str = Field(min_length=6, max_length=30)
+
+
+class TwoFactorDisable(TwoFactorCode):
+    password: str
+
+
+class RecoveryCodesOut(BaseModel):
+    """Só aparecem aqui, uma vez: devem ser guardados fora do telemóvel."""
+
+    recovery_codes: list[str]
+
+
+class TwoFactorConfirmed(RecoveryCodesOut, TokenOut):
+    pass
+
+
+class TwoFactorStatus(BaseModel):
+    enabled: bool
+    enabled_at: datetime | None
+    required: bool
+    recovery_codes_left: int
+
+
+class UserRef(BaseModel):
+    id: str
+    full_name: str
+    email: str
+
+
+class SecurityPolicyIn(BaseModel):
+    require_two_factor: bool
+
+
+class SecurityPolicyOut(SecurityPolicyIn):
+    users_without_two_factor: list[UserRef]
+
+
 class MeCompany(BaseModel):
     id: str
     code: str
@@ -36,6 +99,7 @@ class MeOut(BaseModel):
     full_name: str
     tenant_id: str
     is_tenant_admin: bool
+    two_factor_enabled: bool = False
     companies: list[MeCompany]
 
 

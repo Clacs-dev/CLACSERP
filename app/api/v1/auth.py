@@ -8,9 +8,7 @@ from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.errors import AppError
 from app.core.security import (
-    create_access_token,
     create_action_token,
-    create_refresh_token,
     decode_access_token,
     decode_action_token,
     hash_password,
@@ -27,21 +25,16 @@ from app.schemas.admin import (
     RefreshIn,
     ResetPassword,
     TokenOut,
+    TwoFactorPending,
 )
-from app.services import audit
+from app.services import audit, two_factor
 from app.services import email as email_svc
 
 router = APIRouter(prefix="/auth", tags=["Autenticação"])
 
 
-def _tokens(user: User) -> TokenOut:
-    access, access_exp = create_access_token(user.id, user.tenant_id)
-    refresh, refresh_exp = create_refresh_token(user.id, user.tenant_id)
-    return TokenOut(access_token=access, expires_in=access_exp,
-                    refresh_token=refresh, refresh_expires_in=refresh_exp)
-
-
-@router.post("/token", response_model=TokenOut, summary="Iniciar sessão (username = email)")
+@router.post("/token", response_model=TokenOut | TwoFactorPending,
+             summary="Iniciar sessão (username = email). Com dois passos activos, devolve o token para /auth/2fa/verify")
 def login(
     request: Request,
     username: str = Form(..., description="Email do utilizador"),
@@ -67,10 +60,13 @@ def login(
     if user.status != "active":
         raise AppError("auth.user_blocked", "Utilizador bloqueado. Contacte o administrador.", 403)
 
+    waiting = two_factor.pending(db, user)
+    if waiting:
+        return waiting
     user.last_login_at = utcnow()
     audit.record(db, action="login", entity="user", entity_id=user.id, tenant_id=user.tenant_id, user_id=user.id, ip_address=ip)
     db.commit()
-    return _tokens(user)
+    return two_factor.tokens(user, mfa=False)
 
 
 @router.post("/refresh", response_model=TokenOut,
@@ -85,10 +81,12 @@ def refresh(data: RefreshIn, db: Session = Depends(get_db)):
     user = db.get(User, payload.get("sub"))
     if user is None or user.status != "active" or user.tenant_id != payload.get("tid"):
         raise AppError("auth.invalid_token", "Sessão inválida ou expirada.", 401)
-    return _tokens(user)  # rotação: devolve também um novo refresh token
+    mfa = bool(payload.get("mfa"))
+    two_factor.ensure_renewable(db, user, mfa)
+    return two_factor.tokens(user, mfa)  # rotação: devolve também um novo refresh token
 
 
-@router.post("/accept-invite", response_model=TokenOut, summary="Aceitar convite e definir a senha")
+@router.post("/accept-invite", response_model=TokenOut | TwoFactorPending, summary="Aceitar convite e definir a senha")
 def accept_invite(data: AcceptInvite, db: Session = Depends(get_db)):
     user = db.get(User, decode_action_token(data.token, "invite"))
     if user is None:
@@ -103,7 +101,7 @@ def accept_invite(data: AcceptInvite, db: Session = Depends(get_db)):
     audit.record(db, action="accept_invite", entity="user", entity_id=user.id,
                  tenant_id=user.tenant_id, user_id=user.id)
     db.commit()
-    return _tokens(user)
+    return two_factor.pending(db, user) or two_factor.tokens(user, mfa=False)
 
 
 @router.post("/forgot-password", response_model=MessageOut, summary="Pedir link de reposição de senha")
@@ -162,5 +160,6 @@ def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
         full_name=user.full_name,
         tenant_id=user.tenant_id,
         is_tenant_admin=user.is_tenant_admin,
+        two_factor_enabled=two_factor.enabled(db, user),
         companies=companies,
     )

@@ -19,7 +19,18 @@ com profissionais (contabilista/fiscalista) em Angola; cada fase tem sub-itens d
 | Perfis e permissões | `GET /permissions`, `GET/POST /roles`, `PATCH /roles/{id}` |
 | Séries documentais | `GET /document-types`, `GET/POST /series`, `PATCH /series/{id}`, `POST /series/{id}/close` |
 | Auditoria | `GET /audit-logs` |
-| Sistema | `GET /health` |
+| Dois passos (2FA) | `POST /auth/2fa/verify`, `GET /auth/2fa`, `POST /auth/2fa/setup`, `/confirm`, `/recovery-codes`, `/disable`, `POST /users/{id}/2fa/reset`, `GET/PUT /organization/security` |
+| Alertas por email | `GET /alerts/types`, `GET/POST /alerts/rules`, `PUT/DELETE /alerts/rules/{id}`, `GET …/preview`, `POST …/send`, `GET /alerts/runs` |
+| Sistema | `GET /health`, `GET /system/status` (administrador), `GET /metrics` (Prometheus, fora de `/api/v1`, com `METRICS_TOKEN`) |
+
+**Autenticação em dois passos.** Quem não a activar entra como sempre.
+- **Activar:** `POST /auth/2fa/setup` (com a senha) devolve a chave e um QR para a aplicação do telemóvel; `POST /auth/2fa/confirm` com o primeiro código activa, devolve 10 códigos de recuperação (só aparecem uma vez) e uma sessão nova.
+- **Entrar:** `POST /auth/token` passa a devolver `two_factor_required: true` e um `two_factor_token` (10 min) em vez da sessão; envia-se esse token e o código a `POST /auth/2fa/verify`. **O frontend tem de tratar este caso** antes de alguém activar.
+- Cada código serve uma vez; 5 erros seguidos obrigam a esperar 15 minutos. As sessões abertas só com a senha deixam de se renovar.
+- **Obrigar toda a organização:** `PUT /organization/security`. Quem ainda não activou recebe `two_factor_setup_required: true` e usa o `two_factor_token` como Bearer em `setup` e `confirm`.
+- A chave fica cifrada com a `SECRET_KEY`: se esta mudar, só se entra com um código de recuperação (ou o administrador retira o segundo passo).
+
+**Alertas por email.** Cada regra escolhe tipos (stock mínimo, validades, contratos, certificados, dívidas vencidas, promessas falhadas), destinatários, dia e hora de Luanda. Sem nada a avisar, não sai email. Um envio falhado repete-se até 3 vezes, só para quem não recebeu. Precisa de `SMTP_*`. Quem configura só pode enviar dados que pode consultar.
 
 ### Fase 1 — Cadastros e Vendas
 
@@ -308,14 +319,16 @@ A dívida vencida de clientes sem promessa **não entra no saldo**: aparece em `
 | Série de vendas | `GET /bi/sales-monthly?year=` |
 | Eventos de integração | `GET /bi/events?only_pending=` |
 | Exportação CSV | `GET /bi/export/datasets`, `GET /bi/export/{dataset}.csv` |
+| Relatórios configuráveis | `GET /reports/datasets`, `POST /reports/run`, `GET/POST /reports`, `GET/PUT/DELETE /reports/{id}`, `GET /reports/{id}/run` (`format=json\|csv\|xlsx`) |
 
 **Como funciona:**
-- Camada de **leitura** sobre os módulos existentes (não cria tabelas).
+- Camada de **leitura** sobre os módulos existentes.
+- **Relatórios configuráveis:** escolhem-se os dados, as colunas, os filtros (incluindo períodos relativos, como `this_month`), os grupos (`issue_date:month`), os totais e a ordem. Guardam-se como privados ou partilhados, e cada um só vê os dados que a sua permissão deixa. Valores em moedas diferentes nunca se somam: usar os campos em moeda base ou separar por `currency`. Até 100 000 linhas lidas por relatório.
 - **Painel** com vendas e compras do ano, saldos a receber/a pagar (e vencidos), posição de tesouraria por moeda, valor de stock ao custo médio, último processamento salarial e se há eventos por processar.
 - **Exportação CSV** de clientes, fornecedores, artigos, documentos em aberto, existências e lançamentos.
 - **Vista do outbox** (`domain_events`) para acompanhar a integração entre módulos.
 
-**Ainda não incluído (Fase 8b):** conectores externos (importação/migração de dados), relatórios avançados configuráveis e demonstrações financeiras.
+**Ainda não incluído (Fase 8b):** conectores externos e demonstrações financeiras.
 
 ### Integração entre módulos (§11) — ponta a ponta
 
@@ -333,7 +346,7 @@ Os ciclos de compra e de venda estão ligados de ponta a ponta pelos eventos do 
 
 - **Aprovação de pagamentos (segregação de funções, §12.2):** cada empresa tem um `payment_approval_limit`. Um pagamento a fornecedor acima desse valor fica `pending_approval` — não é numerado, não liquida documentos nem move tesouraria — até alguém **diferente de quem o registou** o aprovar em `POST /accounts/payments/{id}/approve` (permissão `accounts.payments.approve`). Só então se aplicam as alocações, se move o dinheiro e se emite o evento para a Contabilidade. Limite 0 = sem aprovação.
 
-**Fica para depois (endurecimento, não funcional):** fila de erros de integração com repetição automática, MFA/cifragem/backups/CI-CD e os conectores externos (AGT, bancos, Primavera, mensagens).
+**Fica para depois (endurecimento, não funcional):** fila de erros de integração com repetição automática, e os conectores externos (AGT, bancos, Primavera, mensagens).
 
 Documentação interactiva: `http://localhost:8000/docs`.
 
@@ -376,6 +389,22 @@ Serviço web com *Root Directory* `BACKEND`, *Build Command* `pip install -r req
 3. O driver (`psycopg[binary]`) já está no `requirements.txt`; os modelos (`DecimalType` → `NUMERIC`) e as migrações já são compatíveis. No primeiro arranque as tabelas são criadas pelas migrações.
 
 Variáveis a preencher no painel: `DATABASE_URL`, `SECRET_KEY`, `CORS_ORIGINS`, e (para o seed inicial) `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD`.
+
+## Cópias de segurança e monitorização
+
+```powershell
+.venv\Scripts\python -m scripts.backup create --dir D:\copias     # copia e prova que se consegue repor
+.venv\Scripts\python -m scripts.backup verify D:\copias\clacs-….jsonl.gz
+.venv\Scripts\python -m scripts.backup restore D:\copias\clacs-….jsonl.gz --yes
+```
+
+- Trabalha sobre a base de `DATABASE_URL`, SQLite ou PostgreSQL; para copiar a de produção a partir de outro computador, usar o *External Database URL* do Render.
+- Cada cópia é reposta numa base temporária e comparada registo a registo; só então conta como boa e se apagam as mais antigas (`BACKUP_KEEP`).
+- `restore` só escreve numa base **vazia**. **Recuperação:** criar uma base nova, correr `restore`, e só depois apontar o serviço para ela. É preciso a mesma `SECRET_KEY` para as chaves do segundo passo.
+- **O ficheiro tem todos os dados da empresa e não está cifrado:** guardar em local protegido e fora do servidor.
+- **Cópia diária automática:** definir `BACKUP_DIR`. No Render, só num disco persistente (o disco normal apaga-se a cada reinício); sem ele, fazer a cópia a partir de outro computador.
+- **Tarefas automáticas** (alertas, cópia, avisos): correm dentro do serviço, de minuto a minuto. Num plano que adormece, correm quando o serviço acordar. Alternativa: `SCHEDULER_ENABLED=false` e um cron com `python -m scripts.run_jobs`.
+- **Avisos técnicos:** `MONITOR_EMAIL` recebe, no máximo uma vez por hora, erros do servidor, base sem resposta e cópias falhadas ou atrasadas. Se o próprio serviço parar, não avisa: para isso é preciso um vigilante externo sobre `/health`.
 
 ## Próximas fases
 2. Inventários (armazéns, movimentos, reservas, valorização) · 3. Compras · 4. Contas Correntes · 5. Tesouraria · 6. Contabilidade · 7. RH.
